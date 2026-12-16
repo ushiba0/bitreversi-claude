@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bitreversi
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Rust tests
+        working-directory: bitreversi
+        run: cargo test --release
+
+      - name: Build Wasm
+        working-directory: bitreversi
+        run: wasm-pack build --target web --release
+
+      - name: JavaScript tests
+        run: node --test tests/*.test.mjs
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site/bitreversi/pkg
+          cp index.html *.mjs weight_data.txt _site/
+          cp -r vendor _site/
+          cp bitreversi/pkg/bitreversi.js bitreversi/pkg/bitreversi_bg.wasm _site/bitreversi/pkg/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  # main への push 時だけ GitHub Pages に公開する。
+  # 事前にリポジトリの Settings > Pages で Source を「GitHub Actions」にしておく必要がある。
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,2 +1,5 @@
 Cargo.lock
 target/
+
+# CI (GitHub Actions) でビルドする。手元では bitreversi/build.sh で生成する。
+bitreversi/pkg/
