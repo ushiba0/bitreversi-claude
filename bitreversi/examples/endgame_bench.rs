@@ -42,6 +42,7 @@ fn main() {
             continue;
         }
         table::cache_clear();
+        bitreversi::endgame::clear_table();
         minimax::STAT_READ_NODES.store(0, Ordering::Relaxed);
         let start = Instant::now();
         let mut children = board.expand_children_orderby(Algo::MTDf, -0xff, 0xff, 0xff, false);

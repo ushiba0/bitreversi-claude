@@ -36,6 +36,13 @@ cd bitreversi/ && cargo test --release   # 着手生成 (perft)・終盤読み�
 node --test tests/*.test.mjs             # 棋譜変換 (Wasm のビルド後)
 ```
 
+### 終盤読みのベンチマーク
+`bench/endgame_positions.txt` の局面 (空き 14〜22 を各 4 局面) で、全合法手の読み切りにかかる時間と探索ノード数を測ります。
+```
+cd bitreversi/ && cargo run --release --example endgame_bench -- 20   # ネイティブ (空き 20 以下)
+node bench/endgame_wasm.mjs 20                                        # Wasm (ビルド後、リポジトリのルートで)
+```
+
 ### CI と公開
 `.github/workflows/ci.yml` が push と Pull Request ごとにテストと Wasm のビルドを行い、main への push 時には GitHub Pages に公開します。公開するには、リポジトリの Settings > Pages で Source を「GitHub Actions」にしてください。
 
@@ -57,7 +64,7 @@ v0.1.1 では 10 通りのパターン x 10 段階のフェーズで 100 通り�
 
 ### 盤面の探索
 **序盤・中盤**: シンプルな [NegaAlpha](https://ja.wikipedia.org/wiki/%E3%82%A2%E3%83%AB%E3%83%95%E3%82%A1%E3%83%BB%E3%83%99%E3%83%BC%E3%82%BF%E6%B3%95) + Move Ordering で実装しています。
-**終盤**: 置換表付き AlphaBeta 法ベースの [MTD-f](https://ja.wikipedia.org/wiki/MTD-f) としています。
+**終盤**: 置換表付きの [NegaScout](https://ja.wikipedia.org/wiki/Negascout) で読み切ります (`bitreversi/src/endgame.rs`)。Move Ordering は相手の打てる手が少ない順 (空きが多いうちは評価関数も加味)、空き 6 以下は置換表を使わない軽い探索、最後の 1 手は返る石の数から直接求めます。置換表は大きさ固定 (約 12 MB) です。
 
 ### 評価関数の教師データ
 [Egaroucid の制作者の方が公開している教師データ](https://www.egaroucid.nyanyan.dev/ja/technology/train-data/)のうち 0000000.txt ~ 0000019.txt, 合計 2000 万局面のみ学習しています。 (良質な学習データを公開いただき感謝いたします。)
