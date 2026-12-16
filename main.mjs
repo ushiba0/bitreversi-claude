@@ -1,526 +1,621 @@
 import { BitBoard } from "./bitboard.mjs";
 import { HistoryManager } from "./history.mjs";
-import init, {
-    initialize,
-    clear_btree,
-    print_stats,
-} from "./bitreversi/pkg/bitreversi.js";
-import { loadWeightData } from "./eval.mjs";
+import { Engine, CancelledError } from "./engine.mjs";
+import { cellIdToCoord, movesToKifu, parseKifu, KifuError } from "./kifu.mjs";
+import init, { initialize } from "./bitreversi/pkg/bitreversi.js";
 
 /*
-    Cell IDs Map:
+    Cell IDs Map (bit position):
     63 62 61 60 59 58 57 56
     55 54 53 52 51 50 49 48
-    47 46 45 44 43 42 41 40
-    39 38 37 36 35 34 33 32
-    31 30 29 28 27 26 25 24
-    23 22 21 20 19 18 17 16
-    15 14 13 12 11 10  9  8
+    ...
      7  6  5  4  3  2  1  0
 */
 
-/**
- * Converts a single bit to a cell ID (0-63). Returns 64 if no bit is set.
- */
-const bit2CellID = (x = 0n) => {
-    if (x === 0n) return 64;
-    // Fast way to get bit position using string length of binary representation
-    return x.toString(2).length - 1;
+const BLACK = 1;
+const WHITE = -1;
+const STATE_NEXT = 0;
+const STATE_PASS = 1;
+const STATE_END = 2;
+
+/** 強さ。depth = 序盤・中盤の読みの深さ、last = 残りこのマス数から終盤を読み切る。 */
+const LEVELS = [
+    { label: "入門", depth: 1, last: 1 },
+    { label: "初級", depth: 2, last: 2 },
+    { label: "中級", depth: 4, last: 4 },
+    { label: "上級", depth: 4, last: 12 },
+    { label: "上級+", depth: 6, last: 12 },
+    { label: "達人", depth: 6, last: 16 },
+    { label: "達人+", depth: 8, last: 16 },
+    { label: "最強", depth: 8, last: 18 },
+];
+const DEFAULT_LEVEL = 3;
+
+/** AI が一瞬で打つと自分の手の反映が見えにくいので、最低これだけ待つ。 */
+const MIN_AI_THINK_MS = 350;
+const SETTINGS_KEY = "bitreversi.settings";
+
+const bit = (id) => 1n << BigInt(id);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const colorName = (color) => (color === BLACK ? "黒" : "白");
+
+const withTurn = (board, turn) => {
+    const b = board.clone();
+    b.turn = turn;
+    return b;
 };
 
-const CellIdToBit = (id = 0) => {
-    return 1n << BigInt(id);
+const isInitialBoard = (board) => {
+    const initial = new BitBoard();
+    return board.black === initial.black && board.white === initial.white && board.turn === initial.turn;
 };
 
-/**
- * Represents a single cell on the board for the UI.
- */
-class H5Cell {
-    constructor(id = 0) {
-        this.id = id;
-        this.black = 0;
-        this.white = 0;
-        this.legalblack = false;
-        this.legalwhite = false;
-        this.text = '';
-        this.highlight_last_move = false;
+const loadSettings = () => {
+    try {
+        return JSON.parse(localStorage.getItem(SETTINGS_KEY)) ?? {};
+    } catch {
+        return {};
     }
+};
 
-    isEmpty() {
-        return this.black === 0 && this.white === 0;
+class Cell {
+    constructor(id) {
+        this.id = id;
+        this.color = 0; // 1: 黒, -1: 白, 0: 空
+        this.anim = ""; // "place" | "flip" | ""
+        this.animKey = 0; // 変えると石の要素が作り直され、アニメーションが再生される
+        this.legal = false;
+        this.text = "";
+        this.best = false;
+        this.last = false;
     }
 }
 
-// Initialize cells array (0-63)
-const createInitialCells = () => {
-    const arr = Array(64);
-    for (let i = 0; i < 64; i++) {
-        arr[63 - i] = new H5Cell(i);
-    }
-    return arr;
-};
+// 画面の並び順 (左上 = 63, 右下 = 0) で並べる。
+const createCells = () => Array.from({ length: 64 }, (_, i) => new Cell(63 - i));
 
-/**
- * Parses the cell ID from a Click Event.
- */
-const parseCellID = e => {
-    if (e === null) {
-        return 64;
-    }
-    let target = e.target;
-    // Traverse up to find the element with an ID (handling nested icons or labels)
-    while (target && target.id === '') {
-        target = target.parentElement;
-    }
-    if (!target || target.id === '') {
-        throw new Error('Could not parse Cell ID from target');
-    }
-    return parseInt(target.id, 10);
-};
+// Vue のリアクティブにしないもの。
+let engine = null;
+const history = new HistoryManager();
+// 対局の流れを打ち切るための世代番号。リセットや「1手戻す」で増え、古い非同期処理は結果を捨てる。
+let gen = 0;
+let messageTimer = null;
 
-/**
- * Tells Vue to wait until the DOM is updated.
- */
-const refresh_dom = async (vm) => {
-    await vm.$nextTick();
-};
-
-const refreshDisplay_helper = async (h5board, show_legal_move = false) => {
-    h5board.bitboard.validate();
-
-    const blackBits = h5board.bitboard.black;
-    const whiteBits = h5board.bitboard.white;
-
-    // Synchronize H5Cell states with BitBoard
-    for (let i = 0; i < 64; i += 1) {
-        const cell = h5board.getCell(i);
-        const bit = CellIdToBit(i);
-
-        cell.black = (blackBits & bit) ? 1 : 0;
-        cell.white = (whiteBits & bit) ? 1 : 0;
-        cell.legalblack = false;
-        cell.legalwhite = false;
-        cell.text = '';
-        cell.highlight_last_move = false;
-    }
-
-    if (show_legal_move) show_legal_move_in_dom(h5board);
-
-    // Show last move
-    const last_move = h5board.bitboard.get_last_move();
-    if (last_move >= 0 && last_move < 64) {
-        h5board.getCell(last_move).highlight_last_move = true;
-    }
-
-    // Update global score displays
-    h5board.blackScore.score = h5board.bitboard.numOfBlack();
-    h5board.whiteScore.score = h5board.bitboard.numOfWhite();
-    h5board.blackScore.turn = h5board.bitboard.turn === 1;
-    h5board.whiteScore.turn = h5board.bitboard.turn === -1;
-
-    // Update game status comment
-    switch (h5board.bitboard.getState()) {
-        case 0: // Next move
-            h5board.commentText = (h5board.player_color === h5board.bitboard.turn) ? "Your Turn" : "AI Turn";
-            break;
-        case 1: // Pass
-            h5board.commentText = "Pass";
-            break;
-        case 2: // End
-            const nb = h5board.bitboard.numOfBlack();
-            const nw = h5board.bitboard.numOfWhite();
-            if (nb === nw) h5board.commentText = "Draw";
-            else if (nb > nw) h5board.commentText = "Black Win";
-            else h5board.commentText = "White Win";
-            break;
-        default:
-            throw new Error('Unreachable state');
-    }
-
-    await h5board.$nextTick();
-    await new Promise(resolve => setTimeout(resolve, 50));
-};
-
-const show_legal_move_in_dom = (h5board) => {
-    const legal_move = h5board.bitboard.getLegalMove();
-    const turn = h5board.bitboard.turn;
-
-    for (let i = 0; i < 64; i++) {
-        const cell = h5board.getCell(i);
-        const bit = CellIdToBit(i);
-        if (legal_move & bit) {
-            if (turn === 1) {
-                cell.legalblack = true;
-            } else if (turn === -1) {
-                cell.legalwhite = true;
-            } else {
-                throw new Error('Unreachable');
-            }
-        }
-    }
-};
-
-const putStone_helper = (h5board, id) => {
-    const move = CellIdToBit(id);
-    if (h5board.bitboard.isLegalMove(move)) {
-        const nextBoard = h5board.bitboard.putStone(move);
-        nextBoard.last_move = id;
-        h5board.bitboard = nextBoard;
-    } else {
-        throw new Error('Illegal move: Cannot put stone at #' + id);
-    }
-};
-
-const showEvaluation_helper = (h5board) => {
-    const evals = h5board.bitboard.expand_children_orderby_complete_read();
-    for (const child of evals) {
-        const id = bit2CellID(BigInt(child.last_move));
-        if (id < 64) h5board.getCell(id).text = child.eval;
-    }
-};
-
-const showEvaluation_approx_helper = (h5board, depth = 0) => {
-    const evals = h5board.bitboard.expand_children_orderby_eval(depth);
-    for (const child of evals) {
-        const id = bit2CellID(BigInt(child.last_move));
-        if (id < 64) h5board.getCell(id).text = child.eval;
-    }
-};
-
-const ai_helper = (h5board) => {
-    const board = h5board.bitboard;
-    const num_stones = board.numOfStones();
-    let children;
-
-    // Choose search strategy based on remaining squares
-    if (64 - num_stones <= h5board.search_depth_last) {
-        children = h5board.bitboard.expand_children_orderby_mtdf();
-    } else {
-        children = h5board.bitboard.expand_children_orderby_eval(h5board.search_depth);
-    }
-
-    return Promise.resolve(BigInt(children[0].last_move));
-};
-
-const BITBOARD_STATE_NEXT = 0;
-const BITBOARD_STATE_PASS = 1;
-const BITBOARD_STATE_END = 2;
-
-/**
- * Main game flow logic. Handles player/AI turns and passes.
- */
-const proceed_game = async (h5board, id = null) => {
-    // Player's move
-    if (id !== null && h5board.bitboard.isLegalMove(CellIdToBit(id))) {
-        h5board.histmgr.push_board(h5board);
-        await h5board.putStone(id, false); // Don't show legal moves for AI turn yet
-    }
-
-    // Game Loop
-    while (true) {
-        const state = h5board.bitboard.getState();
-
-        switch (state) {
-            case BITBOARD_STATE_NEXT:
-                if (h5board.bitboard.turn === h5board.player_color) {
-                    await h5board.refreshDisplay(true);
-                    return; // Wait for user input
-                } else {
-                    await h5board.refreshDisplay(true);
-                    const aimove = await ai_helper(h5board);
-                    const aimove_id = bit2CellID(aimove);
-                    await h5board.putStone(aimove_id, true);
-                    h5board.histmgr.last_board().board.last_move = aimove_id;
-                    break; // Check next state
-                }
-
-            case BITBOARD_STATE_PASS:
-                if (h5board.bitboard.turn === h5board.player_color) {
-                    h5board.notification.pass = true;
-                    await refresh_dom(h5board);
-                    h5board.bitboard.turn *= -1;
-                    await h5board.refreshDisplay(true);
-                    return;
-                } else {
-                    // AI Pass
-                    h5board.bitboard.turn *= -1;
-                    await h5board.refreshDisplay(true);
-                    // If AI passes, it's player's turn again.
-                    if (h5board.bitboard.getLegalMove() === 0n) continue;
-                    return;
-                }
-
-            case BITBOARD_STATE_END:
-                await h5board.refreshDisplay(false);
-                return;
-
-            default:
-                throw new Error('Invalid BitBoard state: ' + state);
-        }
-        await h5board.refreshDisplay(true);
-    }
-};
-
-const GAMEMODE_GAME = 0;
-const GAMEMODE_SETUP = 1;
-const GAMEMODE_ANALYZER = 2;
-
-/**
- * Vue Instance for the Entire Application (Vue 3 Single App)
- */
 const app = Vue.createApp({
     data() {
+        const settings = loadSettings();
+        const levelIndex = Number.isInteger(settings.levelIndex) && LEVELS[settings.levelIndex] ? settings.levelIndex : DEFAULT_LEVEL;
         return {
-            // board data
-            cells: createInitialCells(),
-            bitboard: new BitBoard(),
-            histmgr: new HistoryManager(),
-            gamemode: GAMEMODE_GAME,
-            player_color: 1,
-            search_depth: 4,
-            search_depth_last: 12,
-            isBusy: false,
+            cells: createCells(),
+            board: new BitBoard(),
+            startBoard: new BitBoard(),
+            moves: [],
+            mode: "game", // "game" | "analyze" | "edit"
+            playerColor: settings.playerColor === WHITE ? WHITE : BLACK,
+            levelIndex,
+            levels: LEVELS,
 
-            // header data
-            commentText: "Initializing...",
-            blackScore: { score: 2, turn: false },
-            whiteScore: { score: 2, turn: false },
+            wasmReady: false,
+            fatalError: "",
+            engineState: "loading", // "loading" | "ready" | "error"
+            thinking: false,
+            analyzing: false,
+            passNotice: "",
+            result: null,
+            showResult: false,
+            message: "",
+            editDirty: false,
 
-            // notification data
-            notification: { text: "Pass (Tap to Proceed)", pass: false },
-
-            // footer options
-            depthOptions: [
-                { name: '1/1 move', selected: false },
-                { name: '2/2 moves', selected: false },
-                { name: '4/4 moves', selected: false },
-                { name: '4/12 moves', selected: true },
-                { name: '6/12 moves', selected: false },
-                { name: '6/16 moves', selected: false },
-                { name: '8/16 moves', selected: false },
-                { name: '8/18 moves', selected: false },
-            ],
-            colorOptions: [
-                { name: 'Player: Black' },
-                { name: 'Player: White' },
-            ],
-            modeOptions: [
-                { name: 'Game Mode', disabled: false },
-                { name: 'Proceed as Black', disabled: true },
-                { name: 'Proceed as White', disabled: true },
-                { name: 'Setup Mode', disabled: false },
-                { name: 'Analyzer Mode', disabled: false },
-            ],
-            advanceOptions: [
-                { name: 'Advance' },
-                { name: 'Show Evaluation' },
-                { name: 'Clear BTree' },
-                { name: 'Dump Stats' },
-            ]
-        }
+            showKifuInput: false,
+            kifuInput: "",
+            kifuError: "",
+        };
     },
+
+    computed: {
+        level() {
+            return LEVELS[this.levelIndex];
+        },
+        blackCount() {
+            return this.board.numOfBlack();
+        },
+        whiteCount() {
+            return this.board.numOfWhite();
+        },
+        turnColor() {
+            if (this.result || this.mode === "edit" || !this.wasmReady) return 0;
+            return this.board.turn;
+        },
+        kifu() {
+            return movesToKifu(this.moves);
+        },
+        statusText() {
+            if (this.fatalError) return "エラー";
+            if (!this.wasmReady) return "読み込み中…";
+            if (this.mode === "edit") return "盤面編集中";
+            if (this.result) return this.result.title;
+            if (this.passNotice) return "パス";
+            if (this.thinking) return "AIが考え中…";
+            if (this.analyzing) return "評価値を計算中…";
+            if (this.mode === "analyze") return `${colorName(this.board.turn)}の番（検討）`;
+            return this.board.turn === this.playerColor ? "あなたの番" : "AIの番";
+        },
+        infoText() {
+            if (this.fatalError) return this.fatalError;
+            if (this.message) return this.message;
+            if (this.engineState === "error") return "評価データを読み込めませんでした。ページを再読み込みしてください。";
+            if (this.engineState === "loading") return "評価データを読み込み中…（その間も先に打てます）";
+            return "";
+        },
+        canHint() {
+            return (
+                this.wasmReady &&
+                this.mode === "game" &&
+                !this.result &&
+                !this.thinking &&
+                !this.analyzing &&
+                !this.passNotice &&
+                this.engineState !== "error" &&
+                this.board.turn === this.playerColor
+            );
+        },
+    },
+
+    watch: {
+        levelIndex() {
+            this.saveSettings();
+        },
+    },
+
     async mounted() {
-        // Global initialization
+        engine = new Engine((status) => {
+            if (status.ready) this.engineState = "ready";
+            else if (status.error) this.engineState = "error";
+            else if (status.loading && this.engineState !== "ready") this.engineState = "loading";
+        });
+
         try {
             await init();
             initialize();
-            await loadWeightData();
-            this.commentText = "Ready";
-            this.refreshDisplay(true);
+            this.wasmReady = true;
         } catch (e) {
             console.error("Initialization failed:", e);
-            this.commentText = "Init Failed";
+            this.fatalError = "初期化に失敗しました。ページを再読み込みしてください。";
+            return;
         }
-    },
-    methods: {
-        async onCellClick(e) {
-            if (this.isBusy) return;
-            this.isBusy = true;
 
-            try {
-                const id = parseCellID(e);
-
-                switch (this.gamemode) {
-                    case GAMEMODE_GAME:
-                        if (this.bitboard.turn !== this.player_color) return;
-                        await proceed_game(this, id);
-                        break;
-
-                    case GAMEMODE_SETUP:
-                        const bit = CellIdToBit(id);
-                        if (this.bitboard.black & bit) {
-                            this.bitboard.black ^= bit;
-                            this.bitboard.white ^= bit;
-                        } else if (this.bitboard.white & bit) {
-                            this.bitboard.white ^= bit;
-                        } else {
-                            this.bitboard.black ^= bit;
-                        }
-                        await this.refreshDisplay();
-                        break;
-
-                    case GAMEMODE_ANALYZER:
-                        this.putStone(id);
-                        const num_stones = this.bitboard.numOfStones();
-                        if (64 - num_stones <= this.search_depth_last) {
-                            this.showEvaluation();
-                        } else {
-                            this.showEvaluation_approx(this.search_depth);
-                        }
-                        break;
-                }
-            } catch (err) {
-                console.error(err);
-            } finally {
-                this.isBusy = false;
+        const params = new URLSearchParams(location.search);
+        if (params.has("kifu") || params.has("pos")) {
+            this.loadKifu(params.get("kifu") ?? "", params.get("pos"));
+            if (this.kifuError) {
+                this.showKifuInput = true;
+                this.kifuInput = params.get("kifu") ?? "";
+                this.newGame();
             }
-        },
+            return;
+        }
+        this.render();
+        this.advance();
+    },
 
-        // board methods
-        async putStone(id, show_legal_move = false) {
-            putStone_helper(this, id);
-            await this.refreshDisplay(show_legal_move);
-        },
-        async refreshDisplay(show_legal_move = false) {
-            await refreshDisplay_helper(this, show_legal_move);
-        },
-        async showEvaluation() {
-            await this.refreshDisplay();
-            showEvaluation_helper(this);
-        },
-        async showEvaluation_approx(depth = 0) {
-            await this.refreshDisplay();
-            showEvaluation_approx_helper(this, depth);
+    methods: {
+        coord(id) {
+            return cellIdToCoord(id);
         },
         getCell(id) {
             return this.cells[63 - id];
         },
-
-        // notification methods
-        async onPassNotificationClick() {
-            this.notification.pass = false;
-            await refresh_dom(this);
-            proceed_game(this);
+        saveSettings() {
+            try {
+                localStorage.setItem(SETTINGS_KEY, JSON.stringify({ levelIndex: this.levelIndex, playerColor: this.playerColor }));
+            } catch {
+                // localStorage が使えない環境では保存しない
+            }
+        },
+        showMessage(text, ms = 2500) {
+            this.message = text;
+            clearTimeout(messageTimer);
+            messageTimer = setTimeout(() => (this.message = ""), ms);
         },
 
-        // footer methods
-        async onClickReset() {
-            if (this.isBusy) return;
-            console.log(`Reset button pressed.`);
-            this.bitboard = new BitBoard();
-            this.gamemode = GAMEMODE_GAME;
-            this.histmgr.clear();
-            this.histmgr.push_board(this);
-            gamemode_onchanged_helper(this, "Proceed as Black");
-            await this.refreshDisplay(true);
-            await proceed_game(this, null);
-        },
+        /** 盤面を画面に反映する。animate のときは prev との差分で石を置く/返すアニメーションを付ける。 */
+        render({ animate = false, prev = null } = {}) {
+            const showLegal =
+                this.wasmReady &&
+                !this.result &&
+                !this.passNotice &&
+                (this.mode === "analyze" || (this.mode === "game" && this.board.turn === this.playerColor && !this.thinking));
+            const legal = showLegal ? this.board.getLegalMove() : 0n;
+            const { black, white } = this.board;
 
-        async onClickUndo() {
-            if (this.isBusy) return;
-            const last_h5board = this.histmgr.pop_board();
-            if (!last_h5board) return;
-
-            const restoredBoard = last_h5board.board.clone();
-            restoredBoard.last_move = last_h5board.data.last_move;
-            this.bitboard = restoredBoard;
-
-            this.gamemode = last_h5board.data.gamemode;
-            this.player_color = last_h5board.data.player_color;
-            this.search_depth = last_h5board.data.search_depth;
-            this.search_depth_last = last_h5board.data.search_depth_last;
-
-            await this.refreshDisplay(true);
-        },
-
-        onDepthChange(e) {
-            const parts = e.target.value.split(' ')[0].split('/');
-            this.search_depth = parseInt(parts[0], 10);
-            this.search_depth_last = parseInt(parts[1], 10);
-            e.target.blur();
-        },
-
-        async onColorChange(e) {
-            this.player_color = (e.target.value === 'Player: Black') ? 1 : -1;
-            e.target.blur();
-            if (this.gamemode === GAMEMODE_GAME) {
-                await proceed_game(this, null);
+            for (let id = 0; id < 64; id++) {
+                const cell = this.getCell(id);
+                const b = bit(id);
+                const color = black & b ? BLACK : white & b ? WHITE : 0;
+                if (animate && prev && color !== 0) {
+                    const prevColor = prev.black & b ? BLACK : prev.white & b ? WHITE : 0;
+                    if (prevColor !== color) {
+                        cell.anim = prevColor === 0 ? "place" : "flip";
+                        cell.animKey += 1;
+                    }
+                } else if (cell.color !== color) {
+                    // アニメーションなしで色が変わるとき (1手戻す等) はクラスを外す。残すとアニメーション名が
+                    // 変わって再生されてしまう。色が同じならクラスはそのままでよい (再生は一度きり)。
+                    cell.anim = "";
+                }
+                cell.color = color;
+                cell.legal = (legal & b) !== 0n;
+                cell.text = "";
+                cell.best = false;
+                cell.last = id === this.board.last_move;
             }
         },
 
-        onModeChange(e) {
-            e.target.blur();
-            gamemode_onchanged_helper(this, e.target.value);
-        },
-
-        onAdvanceChange(e) {
-            const val = e.target.value;
-            switch (val) {
-                case 'Show Evaluation':
-                    const rem = 64 - this.bitboard.numOfStones();
-                    if (rem <= this.search_depth_last) this.showEvaluation();
-                    else this.showEvaluation_approx(this.search_depth);
-                    break;
-                case 'Clear BTree': clear_btree(); break;
-                case 'Dump Stats': this.dumpSettings(); break;
+        /** 評価値を各マスに表示する。最善手を強調する。 */
+        showEvaluations(result) {
+            const best = Math.max(...result.moves.map((m) => m.eval));
+            for (const m of result.moves) {
+                const cell = this.getCell(m.id);
+                cell.text = m.eval > 0 ? `+${m.eval}` : String(m.eval);
+                cell.best = m.eval === best;
             }
-            e.target.selectedIndex = 0;
-            e.target.blur();
         },
 
-        dumpSettings() {
-            const div = document.createElement('div');
-            div.style.position = 'fixed';
-            div.style.bottom = '10px';
-            div.style.background = 'rgba(0,0,0,0.8)';
-            div.style.color = 'white';
-            div.style.padding = '10px';
-            document.body.append(div);
-            div.innerText = `Mode: ${this.gamemode}, Depth: ${this.search_depth}/${this.search_depth_last}, Stats: ${print_stats()}`;
-            setTimeout(() => div.remove(), 10000);
-        }
-    }
+        pushHistory() {
+            history.push({ board: this.board.clone(), moves: [...this.moves], startBoard: this.startBoard.clone() });
+        },
+
+        /** 実行中の AI 探索・評価を打ち切る。 */
+        cancelWork() {
+            gen += 1;
+            if (engine) engine.cancel();
+            this.thinking = false;
+            this.analyzing = false;
+            this.passNotice = "";
+        },
+
+        handleEngineError(err) {
+            if (err instanceof CancelledError) return;
+            console.error(err);
+            this.showMessage("AI の計算でエラーが発生しました", 5000);
+        },
+
+        play(id) {
+            const prev = this.board;
+            const next = prev.putStone(bit(id));
+            next.last_move = id;
+            this.board = next;
+            this.moves.push(id);
+            this.render({ animate: true, prev });
+        },
+
+        /** 対局を進める。AI の手番なら AI に打たせ、人間の入力が必要になったら戻る。 */
+        async advance() {
+            const myGen = gen;
+            this.passNotice = "";
+            while (myGen === gen) {
+                if (this.mode === "edit") {
+                    this.render();
+                    return;
+                }
+                const state = this.board.getState();
+
+                if (state === STATE_END) {
+                    this.finishGame();
+                    return;
+                }
+
+                if (state === STATE_PASS) {
+                    const passer = this.board.turn;
+                    if (this.mode === "game" && passer === this.playerColor) {
+                        this.passNotice = "打てる場所がないのでパスです（タップして続ける）";
+                        this.render();
+                        return;
+                    }
+                    this.showMessage(this.mode === "game" ? "AIはパスしました" : `${colorName(passer)}はパスです`);
+                    this.board = withTurn(this.board, -passer);
+                    continue;
+                }
+
+                if (state !== STATE_NEXT) throw new Error(`Invalid board state: ${state}`);
+
+                if (this.mode === "game" && this.board.turn !== this.playerColor) {
+                    this.thinking = true;
+                    this.render();
+                    const started = performance.now();
+                    let res;
+                    try {
+                        res = await engine.search(this.board, this.level.depth, this.level.last);
+                        const wait = MIN_AI_THINK_MS - (performance.now() - started);
+                        if (wait > 0) await sleep(wait);
+                    } catch (err) {
+                        if (myGen === gen) {
+                            this.thinking = false;
+                            this.render();
+                            this.handleEngineError(err);
+                        }
+                        return;
+                    }
+                    if (myGen !== gen) return;
+                    this.thinking = false;
+                    this.play(res.moves[0].id);
+                    continue;
+                }
+
+                // 人間の手番 (対局) または検討モード
+                this.render();
+                if (this.mode === "analyze") await this.evaluate(myGen);
+                return;
+            }
+        },
+
+        async evaluate(myGen) {
+            this.analyzing = true;
+            try {
+                const res = await engine.search(this.board, this.level.depth, this.level.last);
+                if (myGen === gen) this.showEvaluations(res);
+            } catch (err) {
+                if (myGen === gen) this.handleEngineError(err);
+            } finally {
+                if (myGen === gen) this.analyzing = false;
+            }
+        },
+
+        finishGame() {
+            const b = this.board.numOfBlack();
+            const w = this.board.numOfWhite();
+            let title;
+            if (b === w) title = "引き分け";
+            else if (this.mode === "game") title = (b > w ? BLACK : WHITE) === this.playerColor ? "あなたの勝ち！" : "AIの勝ち";
+            else title = b > w ? "黒の勝ち" : "白の勝ち";
+            this.result = { title, detail: `黒 ${b} − 白 ${w}` };
+            this.showResult = true;
+            this.render();
+        },
+
+        // ---- 盤面操作 ----
+
+        onCellClick(id) {
+            if (!this.wasmReady) return;
+            if (this.mode === "edit") {
+                this.editCell(id);
+                return;
+            }
+            if (this.result || this.passNotice) return;
+            if (this.mode === "game" && (this.thinking || this.board.turn !== this.playerColor)) return;
+            if ((this.board.getLegalMove() & bit(id)) === 0n) return;
+
+            this.cancelWork(); // ヒント・検討の計算中なら打ち切る
+            this.pushHistory();
+            this.play(id);
+            this.advance();
+        },
+
+        onPassContinue() {
+            if (!this.passNotice) return;
+            this.passNotice = "";
+            this.board = withTurn(this.board, -this.board.turn);
+            this.advance();
+        },
+
+        async hint() {
+            if (!this.canHint) return;
+            const myGen = gen;
+            await this.evaluate(myGen);
+        },
+
+        newGame() {
+            this.cancelWork();
+            history.clear();
+            this.result = null;
+            this.showResult = false;
+            this.board = new BitBoard();
+            this.startBoard = new BitBoard();
+            this.moves = [];
+            this.editDirty = false;
+            this.mode = "game";
+            this.render();
+            this.advance();
+        },
+
+        undo() {
+            if (!this.wasmReady) return;
+            const snap = history.pop();
+            if (!snap) {
+                this.showMessage("これ以上戻せません");
+                return;
+            }
+            this.cancelWork();
+            this.result = null;
+            this.showResult = false;
+            this.board = snap.board.clone();
+            this.moves = [...snap.moves];
+            this.startBoard = snap.startBoard.clone();
+            this.render();
+            this.advance();
+        },
+
+        setPlayerColor(color) {
+            this.playerColor = color === WHITE ? WHITE : BLACK;
+            this.saveSettings();
+            if (this.mode === "game" && !this.result) {
+                this.cancelWork();
+                this.advance();
+            }
+        },
+
+        setMode(mode) {
+            if (mode === this.mode) return;
+            this.cancelWork();
+            if (this.mode === "edit") this.leaveEdit();
+            this.mode = mode;
+            this.result = null;
+            this.showResult = false;
+            this.advance();
+        },
+
+        // ---- 盤面編集 ----
+
+        editCell(id) {
+            this.pushHistory();
+            const b = bit(id);
+            const next = this.board.clone();
+            if (next.black & b) {
+                next.black ^= b;
+                next.white |= b;
+            } else if (next.white & b) {
+                next.white ^= b;
+            } else {
+                next.black |= b;
+            }
+            next.last_move = -1;
+            this.board = next;
+            this.editDirty = true;
+            this.render();
+        },
+
+        editSetBoard(board) {
+            this.pushHistory();
+            board.last_move = -1;
+            this.board = board;
+            this.editDirty = true;
+            this.render();
+        },
+
+        editReset() {
+            this.editSetBoard(new BitBoard());
+        },
+
+        editClear() {
+            const empty = new BitBoard();
+            empty.black = 0n;
+            empty.white = 0n;
+            this.editSetBoard(empty);
+        },
+
+        /** 編集を終える。盤面を変えていたら、その盤面を棋譜の開始局面にする。 */
+        leaveEdit() {
+            if (this.editDirty) {
+                this.startBoard = this.board.clone();
+                this.startBoard.last_move = -1;
+                this.moves = [];
+                this.editDirty = false;
+            }
+        },
+
+        startFromEdit(turn) {
+            this.cancelWork();
+            this.board = withTurn(this.board, turn);
+            this.editDirty = true;
+            this.leaveEdit();
+            this.mode = "game";
+            this.result = null;
+            this.showResult = false;
+            this.advance();
+        },
+
+        // ---- 棋譜 ----
+
+        shareUrl() {
+            const params = new URLSearchParams();
+            params.set("kifu", this.kifu);
+            if (!isInitialBoard(this.startBoard)) params.set("pos", this.startBoard.toString());
+            return `${location.origin}${location.pathname}?${params}`;
+        },
+
+        async copyText(text, done) {
+            try {
+                await navigator.clipboard.writeText(text);
+                this.showMessage(done);
+            } catch {
+                window.prompt("コピーしてください", text);
+            }
+        },
+
+        copyKifu() {
+            this.copyText(this.kifu, "棋譜をコピーしました");
+        },
+
+        copyShareUrl() {
+            this.copyText(this.shareUrl(), "共有リンクをコピーしました");
+        },
+
+        toggleKifuInput() {
+            this.showKifuInput = !this.showKifuInput;
+            this.kifuError = "";
+        },
+
+        loadKifuFromInput() {
+            this.loadKifu(this.kifuInput, null);
+        },
+
+        /** 棋譜を読み込み、最後の局面を検討モードで開く。「1手戻す」で1手ずつ戻れる。 */
+        loadKifu(text, pos) {
+            this.kifuError = "";
+            let start = new BitBoard();
+            if (pos) {
+                if (!/^[0-9a-f]{1,16},[0-9a-f]{1,16},-?1$/i.test(pos)) {
+                    this.kifuError = "開始局面 (pos) の形式が正しくありません";
+                    return;
+                }
+                start = new BitBoard(pos.toLowerCase());
+                if ((start.black & start.white) !== 0n) {
+                    this.kifuError = "開始局面 (pos) の形式が正しくありません";
+                    return;
+                }
+            }
+
+            let parsed;
+            try {
+                parsed = parseKifu(text, start);
+            } catch (err) {
+                if (!(err instanceof KifuError)) throw err;
+                this.kifuError = err.message;
+                return;
+            }
+
+            this.cancelWork();
+            history.clear();
+            parsed.boards.forEach((board, i) => {
+                history.push({ board: board.clone(), moves: parsed.moves.slice(0, i), startBoard: start.clone() });
+            });
+            this.startBoard = start;
+            this.board = parsed.finalBoard;
+            this.moves = parsed.moves;
+            this.result = null;
+            this.showResult = false;
+            this.editDirty = false;
+            this.mode = "analyze";
+            this.showKifuInput = false;
+            this.render();
+            this.showMessage(`棋譜を読み込みました（${parsed.moves.length}手）。検討モードで開いています`, 4000);
+            this.advance();
+        },
+
+        // ---- その他 ----
+
+        async clearCache() {
+            try {
+                const size = await engine.clearCache();
+                this.showMessage(`探索キャッシュを消去しました（${size}件）`);
+            } catch (err) {
+                this.handleEngineError(err);
+            }
+        },
+
+        async showStats() {
+            try {
+                const stats = await engine.stats();
+                this.showMessage(`強さ: ${this.level.label}（${this.level.depth}/${this.level.last}） ${stats}`, 8000);
+            } catch (err) {
+                this.handleEngineError(err);
+            }
+        },
+    },
 });
 
-const h5board = app.mount('#app');
+const vm = app.mount("#app");
 
-/**
- * Gamemode Helper
- */
-const gamemode_onchanged_helper = (vm, value) => {
-    switch (value) {
-        case 'Game Mode':
-            vm.gamemode = GAMEMODE_GAME;
-            vm.refreshDisplay(true);
-            break;
-        case 'Proceed as Black':
-        case 'Proceed as White':
-            vm.gamemode = GAMEMODE_GAME;
-            vm.bitboard.turn = (value === 'Proceed as Black') ? 1 : -1;
-            vm.modeOptions[1].disabled = true;
-            vm.modeOptions[2].disabled = true;
-            vm.modeOptions[0].disabled = false;
-            document.getElementById('mode').selectedIndex = 0;
-            proceed_game(vm, null);
-            vm.refreshDisplay(true);
-            break;
-        case 'Setup Mode':
-            vm.gamemode = GAMEMODE_SETUP;
-            vm.modeOptions[1].disabled = false;
-            vm.modeOptions[2].disabled = false;
-            vm.modeOptions[0].disabled = true;
-            vm.refreshDisplay();
-            break;
-        case 'Analyzer Mode':
-            vm.gamemode = GAMEMODE_ANALYZER;
-            vm.modeOptions[1].disabled = false;
-            vm.modeOptions[2].disabled = false;
-            vm.modeOptions[0].disabled = true;
-            vm.onCellClick(null);
-            break;
-    }
-};
-
-// Export to window for debugging.
-window.h5board = h5board;
+// デバッグ用
+window.app = vm;
 window.BitBoard = BitBoard;
