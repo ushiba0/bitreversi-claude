@@ -448,6 +448,14 @@ pub fn init_weight() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Initializes the weights with zeros unless they are already loaded.
+pub fn ensure_weight_initialized() -> Result<(), Box<dyn std::error::Error>> {
+    if WEIGHTS.lock()?.is_empty() {
+        init_weight()?;
+    }
+    Ok(())
+}
+
 /// Takes a Vec<f32>, compresses it using Gzip, and converts it into a Base64-encoded string.
 /// This function is the inverse of b64_to_f32vec().
 fn f32vec_to_b64(v: &[f32]) -> String {

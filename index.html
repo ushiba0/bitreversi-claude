@@ -1,196 +1,543 @@
 <!DOCTYPE html>
-<html>
+<html lang="ja">
 
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="ブラウザで動くリバーシ（オセロ）AI">
     <title>BitReversi</title>
     <style>
+        :root {
+            --board: #1f7a4a;
+            --board-line: #145c36;
+            --panel: #f1f3f2;
+            --panel-strong: #e2e6e4;
+            --accent: #2fb36b;
+            --text: #1d2321;
+            --muted: #5c6662;
+            --radius: 10px;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
         body {
+            margin: 0;
+            padding: 8px;
+            color: var(--text);
+            background: #fff;
             font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', '游ゴシック Medium', meiryo, sans-serif;
+            -webkit-tap-highlight-color: transparent;
         }
 
-        .header_wrapper {
-            display: grid;
-            grid-template-columns: 3fr 3fr 3fr;
-            max-width: 500px;
-            margin: auto;
-        }
-
-        .header_box {
+        #app {
+            max-width: 520px;
+            margin: 0 auto;
             display: flex;
-            border-radius: min(1vw, 5px);
-            margin: min(1vw, 5px);
-            padding: min(1vw, 5px);
-            text-align: center;
-            font-size: min(3vw, 16px);
-            height: min(6vw, 30px);
+            flex-direction: column;
+            gap: 8px;
         }
 
-        .footer_wrapper {
+        button,
+        select,
+        textarea {
+            font: inherit;
+            color: inherit;
+        }
+
+        button {
+            touch-action: manipulation;
+        }
+
+        /* ---- ヘッダー ---- */
+        .topbar {
             display: grid;
-            grid-template-columns: 1fr 1fr;
-            max-width: 500px;
-            margin: auto;
+            grid-template-columns: 2fr 1fr 1fr;
+            gap: 6px;
         }
 
-        .footer_box {
-            background: #ededed;
-            border-radius: min(1vw, 5px);
-            border: none;
-            margin: min(1vw, 5.2px);
-            padding: min(2.5vw, 10px);
-            text-align: center;
-            font-size: min(3vw, 16px);
+        .pill {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            min-height: 40px;
+            padding: 4px 8px;
+            border-radius: var(--radius);
+            background: var(--panel);
+            font-size: 15px;
+            white-space: nowrap;
+            overflow: hidden;
         }
 
-        .notification_field {
-            display: grid;
-            grid-template-columns: 1fr;
-            max-width: 500px;
-            margin: auto;
+        .pill.turn {
+            background: #c9f3d8;
+            box-shadow: inset 0 0 0 2px var(--accent);
         }
 
-        .notification_box {
-            background: #9fffa7;
-            border-radius: min(1vw, 5px);
-            border: none;
-            margin: min(1vw, 5.2px);
-            padding: min(1vw, 5.2px);
-            text-align: center;
-            font-size: min(3vw, 16px);
+        .pill.score {
+            font-size: 20px;
+            font-variant-numeric: tabular-nums;
         }
 
-        .board_wrapper {
+        .status.busy::after {
+            content: '';
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: var(--accent);
+            animation: pulse 0.9s ease-in-out infinite alternate;
+        }
+
+        @keyframes pulse {
+            from {
+                opacity: 0.2;
+                transform: scale(0.7);
+            }
+
+            to {
+                opacity: 1;
+                transform: scale(1);
+            }
+        }
+
+        .mini {
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+        }
+
+        /* ---- 盤面 ---- */
+        .board-wrap {
+            position: relative;
+        }
+
+        .board {
             display: grid;
             grid-template-columns: repeat(8, 1fr);
-            grid-template-rows: repeat(8, 1fr);
-            max-width: 500px;
-            margin: auto;
+            aspect-ratio: 1 / 1;
+            padding: 4px;
+            gap: 2px;
+            background: var(--board-line);
+            border-radius: var(--radius);
         }
 
-        .board_cell {
+        .cell {
             position: relative;
-            display: block;
-            border: solid 0.5px #aaa;
+            border: none;
+            padding: 0;
+            margin: 0;
+            background: var(--board);
+            cursor: default;
+            perspective: 300px;
+        }
+
+        .cell.legal {
+            cursor: pointer;
+        }
+
+        .cell.best {
+            background: #2a9460;
+        }
+
+        .disc {
+            position: absolute;
+            inset: 9%;
+            border-radius: 50%;
+        }
+
+        .black {
+            background: radial-gradient(circle at 35% 30%, #5a5a5a, #111 65%);
+            box-shadow: 0 2px 2px rgba(0, 0, 0, 0.35);
+        }
+
+        .white {
+            background: radial-gradient(circle at 35% 30%, #fff, #d8d8d8 70%);
+            box-shadow: 0 2px 2px rgba(0, 0, 0, 0.35);
+        }
+
+        .disc.place {
+            animation: place 0.18s ease-out;
+        }
+
+        @keyframes place {
+            from {
+                transform: scale(0.4);
+                opacity: 0.4;
+            }
+
+            to {
+                transform: scale(1);
+                opacity: 1;
+            }
+        }
+
+        /* 返る石: 前半は元の色、横向きになった瞬間に新しい色へ */
+        .disc.flip.black {
+            animation: flip-to-black 0.36s ease-in-out;
+        }
+
+        .disc.flip.white {
+            animation: flip-to-white 0.36s ease-in-out;
+        }
+
+        @keyframes flip-to-black {
+            0% {
+                transform: rotateY(0deg);
+                background: #f2f2f2;
+            }
+
+            49% {
+                background: #f2f2f2;
+            }
+
+            50% {
+                transform: rotateY(90deg);
+            }
+
+            100% {
+                transform: rotateY(0deg);
+            }
+        }
+
+        @keyframes flip-to-white {
+            0% {
+                transform: rotateY(0deg);
+                background: #1a1a1a;
+            }
+
+            49% {
+                background: #1a1a1a;
+            }
+
+            50% {
+                transform: rotateY(90deg);
+            }
+
+            100% {
+                transform: rotateY(0deg);
+            }
+        }
+
+        .dot {
+            position: absolute;
+            inset: 40%;
+            border-radius: 50%;
+            opacity: 0.55;
+        }
+
+        .dot.black {
+            background: #111;
+            box-shadow: none;
+        }
+
+        .dot.white {
+            background: #fff;
+            box-shadow: none;
+        }
+
+        .last {
+            position: absolute;
+            right: 8%;
+            top: 8%;
+            width: 16%;
+            height: 16%;
+            border-radius: 50%;
+            background: #ff7a45;
+        }
+
+        .evaltext {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #fff;
+            font-size: clamp(11px, 3.6vw, 18px);
+            font-weight: 600;
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .cell.best .evaltext {
+            color: #fff59d;
+        }
+
+        /* 終局表示 */
+        .result {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, 0.35);
+            border-radius: var(--radius);
+        }
+
+        .result-card {
+            width: 78%;
+            padding: 20px 16px 16px;
+            border-radius: 14px;
+            background: #fff;
+            text-align: center;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+            animation: place 0.2s ease-out;
+        }
+
+        .result-title {
+            font-size: 26px;
+            font-weight: 700;
+            margin-bottom: 4px;
+        }
+
+        .result-detail {
+            color: var(--muted);
+            margin-bottom: 14px;
+        }
+
+        /* ---- 情報・操作 ---- */
+        .info {
+            min-height: 22px;
+            font-size: 14px;
+            color: var(--muted);
+            text-align: center;
+        }
+
+        .notice {
             width: 100%;
-            padding-bottom: 100%;
+            padding: 12px;
+            border: none;
+            border-radius: var(--radius);
+            background: #c9f3d8;
+            font-size: 15px;
+            cursor: pointer;
+        }
+
+        .row {
+            display: grid;
+            grid-auto-flow: column;
+            grid-auto-columns: 1fr;
+            gap: 6px;
+        }
+
+        .btn {
+            padding: 11px 6px;
+            border: none;
+            border-radius: var(--radius);
+            background: var(--panel-strong);
+            font-size: 15px;
+            cursor: pointer;
+        }
+
+        .btn.primary {
+            background: var(--accent);
+            color: #fff;
+        }
+
+        .btn:disabled {
+            opacity: 0.45;
+            cursor: default;
+        }
+
+        .field {
+            display: grid;
+            grid-template-columns: 5em 1fr;
+            align-items: center;
+            gap: 8px;
+            font-size: 14px;
+            color: var(--muted);
+        }
+
+        .field select {
+            width: 100%;
+            padding: 9px 8px;
+            border: none;
+            border-radius: var(--radius);
+            background: var(--panel);
+            font-size: 15px;
+        }
+
+        .panel {
+            padding: 10px;
+            border-radius: var(--radius);
+            background: var(--panel);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .panel p {
+            margin: 0;
+            font-size: 14px;
+            color: var(--muted);
+        }
+
+        .panel-head {
+            display: flex;
+            justify-content: space-between;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .panel-head span {
+            font-weight: normal;
+            color: var(--muted);
+        }
+
+        .kifu-text {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 14px;
+            word-break: break-all;
+            min-height: 1.5em;
+        }
+
+        .kifu-text.empty {
+            color: var(--muted);
+        }
+
+        .panel .btn {
+            background: #fff;
+        }
+
+        textarea {
+            width: 100%;
+            min-height: 64px;
+            padding: 8px;
+            border: 1px solid var(--panel-strong);
+            border-radius: 8px;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        }
+
+        .error {
+            color: #c62828;
+            font-size: 14px;
+        }
+
+        details.panel summary {
+            cursor: pointer;
+            font-size: 14px;
+            color: var(--muted);
+        }
+
+        footer {
+            text-align: center;
+            font-size: 12px;
+            color: var(--muted);
+            padding: 8px 0 16px;
+        }
+
+        footer a {
+            color: inherit;
         }
     </style>
 </head>
 
 <body>
     <div id="app">
-        <div class="header_wrapper">
-            <div class="header_box" style="position: relative;">
-                <svg viewBox="0 0 100 100" fill="none" style="position: absolute; top: 0px; left: 0px">
-                    <rect x="0" y="0" width="100" height="25" fill="#ededed" rx="8" ry="8"></rect>
-                    <text x="50" y="16" font-size="12" text-anchor="middle" fill="black">
-                        {{commentText}}
-                    </text>
-                </svg>
+        <header class="topbar">
+            <div class="pill status" :class="{ busy: thinking || analyzing }" role="status">{{ statusText }}</div>
+            <div class="pill score" :class="{ turn: turnColor === 1 }" aria-label="黒の石の数">
+                <span class="mini black"></span>{{ blackCount }}
             </div>
-
-            <div class="header_box" style="position: relative;">
-                <svg viewBox="0 0 100 100" fill="none" style="position: absolute; top: 0px; left: 0px">
-                    <rect x="0" y="0" width="100" height="25" fill="#9fffa7" rx="8" ry="8" opacity="0.8"
-                        v-if="blackScore.turn">
-                    </rect>
-                    <rect x="0" y="0" width="100" height="25" fill="#ededed" rx="8" ry="8" v-else></rect>
-                    <circle cx="25" cy="12.5" r="8" stroke="#202020" stroke-width="1" fill="#202020"></circle>
-                    <text x="63" y="17" font-size="14" text-anchor="middle" fill="black">
-                        {{blackScore.score}}
-                    </text>
-                </svg>
+            <div class="pill score" :class="{ turn: turnColor === -1 }" aria-label="白の石の数">
+                <span class="mini white"></span>{{ whiteCount }}
             </div>
+        </header>
 
-            <div class="header_box" style="position: relative;">
-                <svg viewBox="0 0 100 100" fill="none" style="position: absolute; top: 0px; left: 0px">
-                    <rect x="0" y="0" width="100" height="25" fill="#9fffa7" rx="8" ry="8" opacity="0.8"
-                        v-if="whiteScore.turn">
-                    </rect>
-                    <rect x="0" y="0" width="100" height="25" fill="#ededed" rx="8" ry="8" v-else></rect>
-                    <circle cx="25" cy="12.5" r="8" stroke="#a0a0a0" stroke-width="1" fill="#f8f8f8"></circle>
-                    <text x="63" y="17" font-size="14" text-anchor="middle" fill="black">
-                        {{whiteScore.score}}
-                    </text>
-                </svg>
+        <div class="board-wrap">
+            <div class="board">
+                <button v-for="cell in cells" :key="cell.id" type="button" class="cell"
+                    :class="{ legal: cell.legal, best: cell.best }" :aria-label="coord(cell.id)"
+                    @click="onCellClick(cell.id)">
+                    <div v-if="cell.color" :key="cell.animKey" class="disc"
+                        :class="[cell.color === 1 ? 'black' : 'white', cell.anim]"></div>
+                    <div v-if="cell.legal && !cell.text" class="dot" :class="board.turn === 1 ? 'black' : 'white'"></div>
+                    <div v-if="cell.last" class="last"></div>
+                    <span v-if="cell.text" class="evaltext">{{ cell.text }}</span>
+                </button>
+            </div>
+            <div class="result" v-if="result && showResult">
+                <div class="result-card">
+                    <div class="result-title">{{ result.title }}</div>
+                    <div class="result-detail">{{ result.detail }}</div>
+                    <div class="row">
+                        <button type="button" class="btn primary" @click="newGame">もう一度</button>
+                        <button type="button" class="btn" @click="showResult = false">盤面を見る</button>
+                    </div>
+                </div>
             </div>
         </div>
 
-        <div class="board_wrapper" style="background-color: #fff;">
-            <div class="board_cell" v-for="cell in cells" :key="cell.id" :id="cell.id" @click="onCellClick">
-                <svg viewBox="0 0 100 100" fill="none" style="position: absolute; top: 0px; left: 0px"
-                    v-show="cell.white">
-                    <circle cx="50" cy="50" r="40" stroke="#a0a0a0" stroke-width="2" fill="#f8f8f8"></circle>
-                </svg>
-                <svg viewBox="0 0 100 100" fill="none" style="position: absolute; top: 0px; left: 0px;"
-                    v-show="cell.black">
-                    <circle cx="50" cy="50" r="40" stroke="#202020" stroke-width="2" fill="#202020"></circle>
-                </svg>
-                <svg viewBox="0 0 100 100" fill="none" style="position: absolute; top: 0px; left: 0px;"
-                    v-show="cell.legalblack">
-                    <circle cx="50" cy="50" r="7" stroke="#333333" stroke-width="1" fill="#333333"></circle>
-                </svg>
-                <svg viewBox="0 0 100 100" fill="none" style="position: absolute; top: 0px; left: 0px;"
-                    v-show="cell.legalwhite">
-                    <circle cx="50" cy="50" r="7" stroke="#333333" stroke-width="1" fill="#ffffff"></circle>
-                </svg>
-                <svg viewBox="0 0 100 100" fill="none" style="position: absolute; top: 0px; left: 0px;"
-                    v-show="cell.highlight_last_move">
-                    <circle cx="12" cy="88" r="7" stroke="#9fffa7" stroke-width="1" fill="#9fffa7"></circle>
-                </svg>
-                <svg viewBox="0 0 100 100" fill="none" style="position: absolute; top: 0px; left: 0px;">
-                    <text x="50%" y="60%" font-size="200%" text-anchor="middle" fill="black">
-                        {{cell.text}}
-                    </text>
-                </svg>
-            </div>
+        <button type="button" class="notice" v-if="passNotice" @click="onPassContinue">{{ passNotice }}</button>
+        <div class="info" v-else aria-live="polite">{{ infoText }}</div>
+
+        <div class="row">
+            <button type="button" class="btn" @click="newGame">新しい対局</button>
+            <button type="button" class="btn" @click="undo">1手戻す</button>
+            <button type="button" class="btn" :disabled="!canHint" @click="hint">ヒント</button>
         </div>
 
-        <div class="notification_field">
-            <div class="notification_box" v-show="notification.pass" @click="onPassNotificationClick">
-                {{notification.text}}
-            </div>
-        </div>
-
-        <div class="footer_wrapper">
-            <div class="footer_box" @click="onClickReset">Reset</div>
-            <div class="footer_box" @click="onClickUndo">Undo</div>
-        </div>
-
-        <div class="footer_wrapper">
-            <select class="footer_box" id="search_depth" @change="onDepthChange">
-                <option v-for="option in depthOptions" :key="option.name" :selected="option.selected"
-                    :value="option.name">
-                    {{ option.name }}
+        <label class="field">強さ
+            <select v-model.number="levelIndex">
+                <option v-for="(lv, i) in levels" :key="lv.label" :value="i">
+                    {{ lv.label }}（序盤{{ lv.depth }}手・終盤{{ lv.last }}手読み）
                 </option>
             </select>
-
-            <select class="footer_box" id="player_color" @change="onColorChange">
-                <option v-for="option in colorOptions" :key="option.name" :value="option.name">
-                    {{ option.name }}
-                </option>
+        </label>
+        <label class="field">あなた
+            <select :value="playerColor" @change="setPlayerColor(Number($event.target.value))">
+                <option value="1">黒（先手）</option>
+                <option value="-1">白（後手）</option>
             </select>
-        </div>
-
-        <div class="footer_wrapper">
-            <select class="footer_box" id="mode" @change="onModeChange">
-                <option v-for="option in modeOptions" :key="option.name" :disabled="option.disabled"
-                    :value="option.name">
-                    {{ option.name }}
-                </option>
+        </label>
+        <label class="field">モード
+            <select :value="mode" @change="setMode($event.target.value)">
+                <option value="game">対局</option>
+                <option value="analyze">検討（評価値を常に表示）</option>
+                <option value="edit">盤面編集</option>
             </select>
+        </label>
 
-            <select class="footer_box" id="advance" @change="onAdvanceChange">
-                <option v-for="option in advanceOptions" :key="option.name" :value="option.name">
-                    {{ option.name }}
-                </option>
-            </select>
-        </div>
+        <section class="panel" v-if="mode === 'edit'">
+            <p>マスをタップすると「空 → 黒 → 白 → 空」の順に切り替わります。</p>
+            <div class="row">
+                <button type="button" class="btn" @click="editReset">初期配置</button>
+                <button type="button" class="btn" @click="editClear">全部消す</button>
+            </div>
+            <div class="row">
+                <button type="button" class="btn primary" @click="startFromEdit(1)">黒番で対局開始</button>
+                <button type="button" class="btn primary" @click="startFromEdit(-1)">白番で対局開始</button>
+            </div>
+        </section>
+
+        <section class="panel">
+            <div class="panel-head">棋譜 <span>{{ moves.length }} 手</span></div>
+            <div class="kifu-text" :class="{ empty: !kifu }">{{ kifu || 'まだ手が打たれていません' }}</div>
+            <div class="row">
+                <button type="button" class="btn" :disabled="!kifu" @click="copyKifu">コピー</button>
+                <button type="button" class="btn" @click="copyShareUrl">共有リンク</button>
+                <button type="button" class="btn" @click="toggleKifuInput">読み込む</button>
+            </div>
+            <template v-if="showKifuInput">
+                <textarea v-model="kifuInput" placeholder="f5d6c3d3c4f4..." aria-label="読み込む棋譜"></textarea>
+                <div class="error" v-if="kifuError">{{ kifuError }}</div>
+                <button type="button" class="btn primary" @click="loadKifuFromInput">この棋譜を読み込む</button>
+            </template>
+        </section>
+
+        <details class="panel">
+            <summary>その他</summary>
+            <div class="row">
+                <button type="button" class="btn" @click="clearCache">探索キャッシュを消去</button>
+                <button type="button" class="btn" @click="showStats">探索の統計を表示</button>
+            </div>
+        </details>
+
+        <footer><a href="https://github.com/ushiba0/BitReversi">BitReversi</a></footer>
     </div>
-    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
-    <script type="module" src="./history.mjs"></script>
+
+    <script src="./vendor/vue-3.5.47.global.prod.js"></script>
     <script type="module" src="./main.mjs"></script>
 </body>
 

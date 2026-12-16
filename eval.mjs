@@ -14,7 +14,7 @@ export const loadWeightData = async () => {
 	console.time("FETCH_WEIGHT_DATA");
 	const response = await fetch(path_to_weight_data);
 	if (!response.ok) {
-		throw `Failed to fetch ${path_to_weight_data}`;
+		throw new Error(`Failed to fetch ${path_to_weight_data} (HTTP ${response.status})`);
 	}
 	console.timeEnd("FETCH_WEIGHT_DATA");
 
