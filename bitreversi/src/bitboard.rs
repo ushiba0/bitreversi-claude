@@ -439,3 +439,102 @@ impl BitBoard {
         eval::evaluate_light(self.black, self.white) as i32 * self.turn
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INITIAL_BLACK: u64 = 0x0000_0008_1000_0000;
+    const INITIAL_WHITE: u64 = 0x0000_0010_0800_0000;
+
+    fn initial_board() -> BitBoard {
+        BitBoard::new_with_validation(INITIAL_BLACK, INITIAL_WHITE, 1)
+    }
+
+    /// Counts leaf nodes `depth` plies ahead. A pass counts as a ply; a finished game is a leaf.
+    fn perft(board: &BitBoard, depth: u32) -> u64 {
+        if depth == 0 {
+            return 1;
+        }
+        match board.get_board_state() {
+            BoardState::End => 1,
+            BoardState::Pass(next) => perft(&next, depth - 1),
+            BoardState::Next => board.expand().iter().map(|child| perft(child, depth - 1)).sum(),
+        }
+    }
+
+    #[test]
+    fn perft_from_initial_position() {
+        // Well-known move-generation counts for Othello from the standard start position.
+        let expected = [1u64, 4, 12, 56, 244, 1396, 8200, 55092, 390216];
+        let board = initial_board();
+        for (depth, &nodes) in expected.iter().enumerate() {
+            assert_eq!(perft(&board, depth as u32), nodes, "perft({depth})");
+        }
+    }
+
+    #[test]
+    fn put_stone_flips_and_keeps_boards_disjoint() {
+        let board = initial_board();
+        let legal = board.get_legal_move();
+        assert_eq!(legal.count_ones(), 4);
+        for child in board.expand() {
+            assert_eq!(child.black & child.white, 0);
+            assert_eq!(child.count_stones(), 5);
+            assert_eq!(child.black.count_ones(), 4);
+            assert_eq!(child.white.count_ones(), 1);
+            assert_eq!(child.turn, -1);
+        }
+    }
+
+    #[test]
+    fn convert_string_round_trip() {
+        let board = BitBoard::convert_from_str("810000000,1008000000,-1");
+        assert_eq!(board.convert_to_string(), "810000000,1008000000,-1");
+    }
+
+    #[test]
+    fn board_state_end_when_full() {
+        let board = BitBoard::new_with_validation(u64::MAX, 0, 1);
+        assert!(matches!(board.get_board_state(), BoardState::End));
+    }
+
+    /// Plays deterministic moves until `empties` squares remain.
+    fn play_until(empties: u32, pick_high: bool) -> BitBoard {
+        let mut board = initial_board();
+        while 64 - board.count_stones() > empties {
+            match board.get_board_state() {
+                BoardState::End => break,
+                BoardState::Pass(next) => board = next,
+                BoardState::Next => {
+                    let legal = board.get_legal_move();
+                    let hand = if pick_high {
+                        1u64 << (63 - legal.leading_zeros())
+                    } else {
+                        legal & legal.wrapping_neg()
+                    };
+                    board = board.put_stone(hand);
+                }
+            }
+        }
+        board
+    }
+
+    /// The transposition-table endgame solver must agree with the plain full-depth search.
+    #[test]
+    fn endgame_solvers_agree() {
+        // Move ordering reads the evaluation weights, so they must exist (zeros are fine).
+        crate::eval::ensure_weight_initialized().unwrap();
+        for &pick_high in &[false, true] {
+            for empties in [6, 8, 10] {
+                let board = play_until(empties, pick_high);
+                let expected = board.nega_alpha(-64, 64);
+                assert_eq!(
+                    board.alpha_beta_with_map(-64, 64, 0),
+                    expected,
+                    "empties={empties} pick_high={pick_high}"
+                );
+            }
+        }
+    }
+}
