@@ -20,10 +20,16 @@ pub(crate) const SHALLOW_EMPTIES: u32 = 6;
 const TABLE_BITS: u32 = 19;
 /// この空きマス数以上では、Move Ordering に評価関数も加える。
 const EVAL_ORDER_EMPTIES: u32 = 12;
+/// この空きマス数以上では、評価関数の代わりに浅い読み (`SEARCH_ORDER_DEPTH` 手) の値で並べる。
+const SEARCH_ORDER_EMPTIES: u32 = 18;
+/// 並べ替えに使う浅い読みの深さ。
+const SEARCH_ORDER_DEPTH: u32 = 2;
 /// 評価関数と合わせるときの、相手の打てる手 1 つあたりの重み。
 const MOBILITY_WEIGHT: i32 = 2;
 const INF: i32 = 127;
 const CORNERS: u64 = 0x8100_0000_0000_0081;
+/// 根の手を並べるときの中盤探索の深さ。
+const ROOT_ORDER_DEPTH: u32 = 4;
 
 #[derive(Clone, Copy, Default)]
 struct Entry {
@@ -66,6 +72,71 @@ pub fn solve(board: &BitBoard) -> i32 {
     score
 }
 
+/// 打つ手を決めるための読み切り。最善手の値だけを正確に求め、ほかの手は「最善手より良くない」ことだけを
+/// 確かめる (全部の手を正確に読むより速い)。
+///
+/// 戻り値は `board.expand()` と同じ順の (着手の bit, 手番側から見た値)。最善手 (値が最大の手) の値は正確な
+/// 石数差で、ほかの手の値は「最善手より良くない」ことを表す、最善手より小さい値 (正確な値ではない)。
+/// `alpha`, `beta` に (-1, 1) を渡すと勝ち・負け・引き分けだけを読む (値は -1, 0, 1 のどれかに丸めた範囲になる)。
+pub fn solve_best(board: &BitBoard, alpha: i32, beta: i32) -> Vec<(u64, i32)> {
+    let children = board.expand();
+    // 根の手は浅い中盤探索で並べる。最初に読む手が最善手だと、ほかの手は狭い窓ですぐ打ち切れる。
+    let mut order: Vec<(i32, usize)> = children
+        .iter()
+        .enumerate()
+        .map(|(i, child)| (crate::midgame::search(child, -0xff, 0xff, ROOT_ORDER_DEPTH), i))
+        .collect();
+    order.sort_unstable();
+
+    let mut table = TABLE.lock().unwrap();
+    let mut solver = Solver {
+        table: &mut table,
+        nodes: 0,
+    };
+    let mut values = vec![(0u64, 0i32); children.len()];
+    let mut alpha = alpha;
+    let mut best = -INF;
+    let mut best_index = 0;
+    for (rank, &(_, i)) in order.iter().enumerate() {
+        let child = &children[i];
+        let (player, opponent) = if child.turn == 1 {
+            (child.black, child.white)
+        } else {
+            (child.white, child.black)
+        };
+        let mut v = if rank == 0 {
+            -solver.search(player, opponent, -beta, -alpha)
+        } else {
+            -solver.search(player, opponent, -alpha - 1, -alpha)
+        };
+        if rank > 0 && alpha < v && v < beta {
+            v = -solver.search(player, opponent, -beta, -v);
+        }
+        values[i] = (child.last_move, v);
+        if v > best {
+            best = v;
+            best_index = i;
+            alpha = alpha.max(v);
+            if alpha >= beta {
+                // 窓の上端に届いたら残りの手は読まない (値は上端として返す)
+                for &(_, j) in &order[rank + 1..] {
+                    values[j] = (children[j].last_move, -INF);
+                }
+                break;
+            }
+        }
+    }
+    STAT_READ_NODES.fetch_add(solver.nodes, Ordering::Relaxed);
+    // 狭い窓で「最善手より良くない」と分かった手は、最善手と同じ値の可能性もあるが、
+    // 並べたときに最善手が必ず先頭に来るよう最善手より小さい値にする。
+    for (i, value) in values.iter_mut().enumerate() {
+        if i != best_index {
+            value.1 = value.1.min(best - 1);
+        }
+    }
+    values
+}
+
 /// 空きが `SHALLOW_EMPTIES` 以下の局面を、窓 (alpha, beta) で読み切る (fail-soft)。中盤探索の末端で使う。
 /// 置換表は使わない。探索したノード数を nodes に足す。
 pub(crate) fn solve_shallow(player: u64, opponent: u64, alpha: i32, beta: i32, nodes: &mut u64) -> i32 {
@@ -74,6 +145,37 @@ pub(crate) fn solve_shallow(player: u64, opponent: u64, alpha: i32, beta: i32, n
     let score = solver.search_shallow(player, opponent, alpha, beta);
     *nodes += solver.nodes;
     score
+}
+
+/// 並べ替え用の浅い読み (置換表なし、alpha-beta)。並べ替えの評価関数と同じく、手番側を黒とみなして評価する。
+fn shallow_eval(player: u64, opponent: u64, depth: u32, mut alpha: i32, beta: i32) -> i32 {
+    if depth == 0 {
+        return crate::eval::evaluate(player, opponent) as i32;
+    }
+    let mut moves = calc_legal_move_for(player, opponent);
+    if moves == 0 {
+        if calc_legal_move_for(opponent, player) == 0 {
+            return final_score(player, opponent);
+        }
+        return -shallow_eval(opponent, player, depth, -beta, -alpha);
+    }
+    let mut best = -10_000;
+    while moves != 0 {
+        let hand = moves & moves.wrapping_neg();
+        moves ^= hand;
+        let flip = calc_flip(player, opponent, hand);
+        let v = -shallow_eval(opponent ^ flip, player ^ flip ^ hand, depth - 1, -beta, -alpha);
+        if v > best {
+            best = v;
+            if v > alpha {
+                alpha = v;
+                if alpha >= beta {
+                    break;
+                }
+            }
+        }
+    }
+    best
 }
 
 struct Solver<'a> {
@@ -135,7 +237,9 @@ impl Solver<'_> {
             } else {
                 let reply = calc_legal_move_for(next_player, next_opponent);
                 let mobility = (reply.count_ones() + (reply & CORNERS).count_ones()) as i32;
-                if empties >= EVAL_ORDER_EMPTIES {
+                if empties >= SEARCH_ORDER_EMPTIES {
+                    mobility * MOBILITY_WEIGHT + shallow_eval(next_player, next_opponent, SEARCH_ORDER_DEPTH, -10_000, 10_000)
+                } else if empties >= EVAL_ORDER_EMPTIES {
                     mobility * MOBILITY_WEIGHT + crate::eval::evaluate(next_player, next_opponent) as i32
                 } else {
                     mobility
@@ -284,6 +388,38 @@ mod tests {
             }
         }
         assert!(checked > 300);
+    }
+
+    /// 最善手だけを読む `solve_best` の最善手の値が、全部の手を正確に読んだときの最大値と一致し、
+    /// 選んだ手が本当にその値の手で、ほかの手は最善手より小さい値になっている。
+    #[test]
+    fn solve_best_finds_best_move() {
+        crate::eval::ensure_weight_initialized().unwrap();
+        let mut seed = 0x1234_5678_9abc_def1;
+        let mut checked = 0;
+        for empties in 1..=14 {
+            for _ in 0..20 {
+                let Some(board) = random_position(&mut seed, empties) else {
+                    continue;
+                };
+                if board.get_legal_move() == 0 {
+                    continue;
+                }
+                let exact: Vec<i32> = board.expand().iter().map(|child| -child.nega_alpha(-64, 64)).collect();
+                let best = *exact.iter().max().unwrap();
+                let got = solve_best(&board, -64, 64);
+                let (i, &(_, v)) = got.iter().enumerate().max_by_key(|(_, x)| x.1).unwrap();
+                assert_eq!(v, best, "{}", board.convert_to_string());
+                assert_eq!(exact[i], best, "{}", board.convert_to_string());
+                assert_eq!(got.iter().filter(|x| x.1 == best).count(), 1);
+                // 勝ち負けだけを読んだ場合は、最善手の勝ち負けが一致する
+                let wld = solve_best(&board, -1, 1);
+                let w = wld.iter().map(|x| x.1).max().unwrap();
+                assert_eq!(w.signum(), best.signum(), "{}", board.convert_to_string());
+                checked += 1;
+            }
+        }
+        assert!(checked > 200);
     }
 
     fn cell(bit: u64) -> String {

@@ -209,3 +209,82 @@ fn first_moves_have_equal_evals() {
         assert!(children.iter().all(|c| c.eval == children[0].eval), "depth {depth}: {children:?}");
     }
 }
+
+/// テストの間だけ Multi-ProbCut を使い、終わったら (失敗しても) 元に戻す。
+struct ProbcutOn;
+impl ProbcutOn {
+    fn new() -> Self {
+        bitreversi::midgame::set_probcut(true);
+        ProbcutOn
+    }
+}
+impl Drop for ProbcutOn {
+    fn drop(&mut self) {
+        bitreversi::midgame::set_probcut(false);
+    }
+}
+
+/// 係数の表が、使う深さ・空きマス数の範囲をすべて埋めていて、使わない範囲では None になる。
+#[test]
+fn probcut_params_cover_search() {
+    use bitreversi::probcut::params;
+    for depth in 3..=10 {
+        for empties in 14..=60 {
+            let p = params(depth, empties).unwrap_or_else(|| panic!("depth {depth} empties {empties}"));
+            assert!(p.shallow < depth && (depth - p.shallow).is_multiple_of(2), "depth {depth}");
+            assert!((0.8..1.2).contains(&p.a) && p.sigma > 1.0, "{p:?}");
+        }
+        assert!(params(depth, 13).is_none());
+    }
+    assert!(params(2, 40).is_none());
+    assert!(params(11, 40).is_none());
+}
+
+/// 空きが少なく ProbCut を使わない局面では、値が使わない場合と同じ。切り替えると置換表が空になる。
+#[test]
+fn probcut_keeps_endgame_values_and_clears_table() {
+    let _guard = LOCK.lock().unwrap();
+    load_weight();
+    let mut seed = 0x0bad_cafe_1234_5678;
+    for empties in 8..=13 {
+        for _ in 0..5 {
+            let Some(board) = random_position(&mut seed, empties) else {
+                continue;
+            };
+            clear_tables();
+            let off = board.iterative_deepening_search(-0xff, 0xff, 6);
+            let _on = ProbcutOn::new();
+            assert_eq!(bitreversi::midgame::table_len(), 0);
+            assert_eq!(
+                board.iterative_deepening_search(-0xff, 0xff, 6),
+                off,
+                "{}",
+                board.convert_to_string()
+            );
+        }
+    }
+}
+
+/// ProbCut を使って選んだ手は、使わずに読んだ値で見ても最善手とほぼ同じ (`bench/midgame_positions.txt` の全局面)。
+#[test]
+fn probcut_picks_nearly_best_moves() {
+    let _guard = LOCK.lock().unwrap();
+    load_weight();
+    let positions = include_str!("../../bench/midgame_positions.txt");
+    let mut total_loss = 0;
+    let mut n = 0;
+    for line in positions.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let board = BitBoard::convert_from_str(line.split_once(' ').unwrap().1.trim());
+        clear_tables();
+        let off = board.expand_children_orderby(Algo::Ids, -0xff, 0xff, 6, false);
+        let chosen = {
+            let _on = ProbcutOn::new();
+            board.expand_children_orderby(Algo::Ids, -0xff, 0xff, 6, false)[0].last_move
+        };
+        let loss = off[0].eval - off.iter().find(|c| c.last_move == chosen).unwrap().eval;
+        assert!(loss <= 4, "{line}: loss {loss}");
+        total_loss += loss;
+        n += 1;
+    }
+    assert!(total_loss <= n / 4, "損の合計 {total_loss} ({n} 局面)");
+}

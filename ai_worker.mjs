@@ -7,6 +7,8 @@ import init, {
     print_stats,
     expand_children_orderby_eval_wrapper,
     expand_children_orderby_mtdf_wrapper,
+    expand_children_orderby_solve_best_wrapper,
+    set_probcut,
 } from "./bitreversi/pkg/bitreversi.js";
 import { loadWeightData } from "./eval.mjs";
 
@@ -41,17 +43,22 @@ const bitToCellId = (bit) => BigInt(bit).toString(2).length - 1;
 
 /**
  * 盤面の全合法手を評価し、良い順に並べて返す。
- * 空きマスが lastDepth 以下なら終盤読み切り (MTD-f)、それ以外は depth 手読み。
+ * 空きマスが lastDepth 以下なら終盤読み切り、それ以外は depth 手読み。
+ * - bestOnly: 読み切りで最善手だけを正確に求める (AI が打つとき)。ほかの手の値は正確ではない
+ * - probcut: 中盤探索で Multi-ProbCut を使う
  */
-const search = (boardStr, depth, lastDepth) => {
+const search = (boardStr, depth, lastDepth, { bestOnly = false, probcut = false } = {}) => {
     const empties = countEmpties(boardStr);
     const exact = empties <= lastDepth;
-    const json = exact
-        ? expand_children_orderby_mtdf_wrapper(boardStr)
-        : expand_children_orderby_eval_wrapper(boardStr, depth);
+    set_probcut(probcut);
+    let json;
+    if (!exact) json = expand_children_orderby_eval_wrapper(boardStr, depth);
+    else if (bestOnly) json = expand_children_orderby_solve_best_wrapper(boardStr);
+    else json = expand_children_orderby_mtdf_wrapper(boardStr);
     const children = JSON.parse(json);
     return {
         exact,
+        bestOnly: exact && bestOnly,
         moves: children.map((child) => ({ id: bitToCellId(child.last_move), eval: child.eval })),
     };
 };
@@ -63,7 +70,7 @@ self.onmessage = async (e) => {
         let result;
         switch (type) {
             case "search":
-                result = search(e.data.board, e.data.depth, e.data.lastDepth);
+                result = search(e.data.board, e.data.depth, e.data.lastDepth, e.data.options);
                 break;
             case "clearCache":
                 result = clear_btree();
