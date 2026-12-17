@@ -133,3 +133,79 @@ fn matches_results_before_speedup() {
         assert_eq!(got.join(" "), want, "{board_str} depth {depth}");
     }
 }
+
+/// 盤面を変換しても変わらない変換の番号 (恒等変換 0 を除く)。
+fn symmetries(board: &BitBoard) -> Vec<usize> {
+    use bitreversi::symmetry::transform;
+    (1..8)
+        .filter(|&g| transform(board.black, g) == board.black && transform(board.white, g) == board.white)
+        .collect()
+}
+
+/// 序盤の対称な局面では、対称な手の評価値が一致する。前の探索の記録が置換表に残っていても変わらない
+/// (変更前は、片方の手の先を深く読んだ記録が残っているとその手だけ値が変わった)。
+#[test]
+fn opening_evals_are_symmetric() {
+    use bitreversi::symmetry::{SYMMETRIC_OPENING_MOVES, transform};
+    let _guard = LOCK.lock().unwrap();
+    load_weight();
+
+    // 手数 SYMMETRIC_OPENING_MOVES 以下で、対称性のある局面を集める。
+    let mut frontier = vec![BitBoard::new_with_validation(INITIAL_BLACK, INITIAL_WHITE, 1)];
+    let mut symmetric = Vec::new();
+    for _ in 0..4.min(SYMMETRIC_OPENING_MOVES) {
+        let mut next = Vec::new();
+        for board in &frontier {
+            if !symmetries(board).is_empty()
+                && !symmetric
+                    .iter()
+                    .any(|b: &BitBoard| b.black == board.black && b.white == board.white)
+            {
+                symmetric.push(BitBoard::new_with_validation(board.black, board.white, board.turn));
+            }
+            next.extend(board.expand());
+        }
+        frontier = next;
+    }
+    assert!(symmetric.len() >= 3, "対称な局面が少ない: {}", symmetric.len());
+
+    for board in symmetric.iter().take(12) {
+        for depth in [2, 4] {
+            clear_tables();
+            // 最初の合法手の先を深く読んで、置換表にその手だけの記録を残す。
+            let first = &board.expand()[0];
+            first.iterative_deepening_search(-0xff, 0xff, 8);
+
+            let children = board.expand_children_orderby(Algo::Ids, -0xff, 0xff, depth, false);
+            let eval_of = |bit: u64| children.iter().find(|c| c.last_move == bit).unwrap().eval;
+            for g in symmetries(board) {
+                for child in &children {
+                    assert_eq!(
+                        child.eval,
+                        eval_of(transform(child.last_move, g)),
+                        "{} depth {depth}: {} と変換 {g} 後の手",
+                        board.convert_to_string(),
+                        cell(child.last_move)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 初手の 4 手は同じ評価値になる。
+#[test]
+fn first_moves_have_equal_evals() {
+    let _guard = LOCK.lock().unwrap();
+    load_weight();
+    let board = BitBoard::new_with_validation(INITIAL_BLACK, INITIAL_WHITE, 1);
+    for depth in [1, 2, 4, 6, 8] {
+        clear_tables();
+        // 前の対局で f5 から先を深く読んだ状態を作る。
+        let f5 = board.expand().into_iter().find(|c| cell(c.last_move) == "f5").unwrap();
+        f5.iterative_deepening_search(-0xff, 0xff, 10);
+        let children = board.expand_children_orderby(Algo::Ids, -0xff, 0xff, depth, false);
+        assert_eq!(children.len(), 4);
+        assert!(children.iter().all(|c| c.eval == children[0].eval), "depth {depth}: {children:?}");
+    }
+}

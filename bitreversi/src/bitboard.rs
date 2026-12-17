@@ -372,8 +372,23 @@ impl BitBoard {
                 }
             }
             Algo::Ids => {
-                for child in &mut children {
-                    child.eval = -child.iterative_deepening_search(-0xff, 0xff, depth);
+                if crate::symmetry::applies_to(self) {
+                    // 序盤は回転・裏返しした盤面での値の平均にして、対称な局面で対称な値にする。
+                    let averaged = crate::symmetry::average_over_transforms(self, |board| {
+                        board
+                            .expand()
+                            .iter()
+                            .map(|child| (child.last_move, -child.iterative_deepening_search(-0xff, 0xff, depth)))
+                            .collect()
+                    });
+                    for (child, (bit, eval)) in children.iter_mut().zip(averaged) {
+                        debug_assert_eq!(child.last_move, bit);
+                        child.eval = eval;
+                    }
+                } else {
+                    for child in &mut children {
+                        child.eval = -child.iterative_deepening_search(-0xff, 0xff, depth);
+                    }
                 }
             }
         }
