@@ -15,6 +15,8 @@ pub enum Algo {
     Eval,
     Eval2,
     MTDf,
+    /// 終盤の読み切りで最善手だけを正確に求める (AI が打つとき)。ほかの手の値は上限。
+    SolveBest,
     NegaScout,
     Moves,
     EvalLight,
@@ -344,6 +346,12 @@ impl BitBoard {
                 // 終盤の完全読み。各手の正確な石数差を求める (alpha, beta は使わない)。
                 for child in &mut children {
                     child.eval = -crate::endgame::solve(child);
+                }
+            }
+            Algo::SolveBest => {
+                for (child, (bit, eval)) in children.iter_mut().zip(crate::endgame::solve_best(self, -64, 64)) {
+                    debug_assert_eq!(child.last_move, bit);
+                    child.eval = eval;
                 }
             }
             Algo::Eval => {

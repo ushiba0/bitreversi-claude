@@ -69,10 +69,12 @@ export class Engine {
 
     /**
      * 合法手を評価の良い順に返す。
-     * @returns {Promise<{exact: boolean, moves: {id: number, eval: number}[]}>}
+     * options.bestOnly: 読み切りで最善手だけを正確に求める (ほかの手の値は正確ではない)。
+     * options.probcut: 中盤探索で Multi-ProbCut を使う。
+     * @returns {Promise<{exact: boolean, bestOnly: boolean, moves: {id: number, eval: number}[]}>}
      */
-    search(board, depth, lastDepth) {
-        return this.call("search", { board: board.toString(), depth, lastDepth });
+    search(board, depth, lastDepth, options = {}) {
+        return this.call("search", { board: board.toString(), depth, lastDepth, options });
     }
 
     clearCache() {

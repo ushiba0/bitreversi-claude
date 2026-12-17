@@ -13,9 +13,10 @@
 //!   計算が軽いぶん全体で速い
 //! - 残り 1 手の局面は子を評価関数で評価して最大値を取るだけ。β 以上が見つかった時点で打ち切る
 //! - 子局面は Vec を使わず配列に作る
+//! - 設定で Multi-ProbCut を使える (`set_probcut`)。浅い読みから深い読みの値を予想して枝を早めに切る (`probcut.rs`)
 
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use once_cell::sync::Lazy;
 
@@ -54,6 +55,22 @@ fn table_index(player: u64, opponent: u64, black: bool) -> usize {
     (h >> (64 - TABLE_BITS)) as usize
 }
 
+/// Multi-ProbCut を使うか (アプリの設定で切り替える)。
+static PROBCUT: AtomicBool = AtomicBool::new(false);
+
+/// Multi-ProbCut を使うかを設定する。切り替えたときは置換表を空にする
+/// (ProbCut で求めた値は近似なので、切った後に使い回さない)。
+pub fn set_probcut(enabled: bool) {
+    if PROBCUT.swap(enabled, Ordering::Relaxed) != enabled {
+        clear_table();
+    }
+}
+
+/// Multi-ProbCut を使う設定か。
+pub fn probcut_enabled() -> bool {
+    PROBCUT.load(Ordering::Relaxed)
+}
+
 /// 置換表を空にする。
 pub fn clear_table() {
     TABLE.lock().unwrap().fill(Entry::default());
@@ -88,6 +105,7 @@ pub fn search(board: &BitBoard, alpha: i32, beta: i32, depth: u32) -> i32 {
         table: &mut table,
         nodes: 0,
         hits: 0,
+        probcut: probcut_enabled(),
     };
 
     let max_depth = 64 - board.count_stones();
@@ -123,6 +141,8 @@ struct Searcher<'a> {
     nodes: u64,
     /// 置換表の値を使えた回数
     hits: u64,
+    /// Multi-ProbCut を使うか
+    probcut: bool,
 }
 
 impl Searcher<'_> {
@@ -168,6 +188,12 @@ impl Searcher<'_> {
                 alpha = alpha.max(lower);
                 beta = beta.min(upper);
             }
+        }
+
+        if self.probcut
+            && let Some(v) = self.try_probcut(player, opponent, black, alpha, beta, depth, empties)
+        {
+            return (v, false);
         }
 
         let moves = calc_legal_move_for(player, opponent);
@@ -237,6 +263,43 @@ impl Searcher<'_> {
 
         self.store_result(index, player, opponent, black, best, alpha0, beta0, depth, best_move, complete);
         (best, complete)
+    }
+
+    /// Multi-ProbCut。浅く読んだ値から深く読んだ値を予想し、窓の外になるとほぼ確実なら読まずに打ち切る。
+    /// 深く読んだ値 ≒ a × 浅く読んだ値 + b、予想の外れ方の標準偏差 σ (`probcut::params`) を使い、
+    /// 「浅い値が (β + t σ - b) / a 以上」なら β 以上、「(α - t σ - b) / a 以下」なら α 以下とみなす。
+    #[allow(clippy::too_many_arguments)]
+    fn try_probcut(
+        &mut self,
+        player: u64,
+        opponent: u64,
+        black: bool,
+        alpha: i32,
+        beta: i32,
+        depth: u32,
+        empties: u32,
+    ) -> Option<i32> {
+        let p = crate::probcut::params(depth, empties)?;
+        let margin = crate::probcut::T * p.sigma;
+        if beta < crate::probcut::MAX_SCORE {
+            let bound = ((beta as f32 + margin - p.b) / p.a).ceil() as i32;
+            if bound < crate::probcut::MAX_SCORE {
+                let (v, _) = self.search(player, opponent, black, bound - 1, bound, p.shallow);
+                if v >= bound {
+                    return Some(beta);
+                }
+            }
+        }
+        if alpha > -crate::probcut::MAX_SCORE {
+            let bound = ((alpha as f32 - margin - p.b) / p.a).floor() as i32;
+            if bound > -crate::probcut::MAX_SCORE {
+                let (v, _) = self.search(player, opponent, black, bound, bound + 1, p.shallow);
+                if v <= bound {
+                    return Some(alpha);
+                }
+            }
+        }
+        None
     }
 
     /// 残り 1 手の局面 (打てる手がある場合)。子局面の評価関数の最大値を求める。

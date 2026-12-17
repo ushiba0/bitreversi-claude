@@ -19,7 +19,11 @@ const STATE_NEXT = 0;
 const STATE_PASS = 1;
 const STATE_END = 2;
 
-/** 強さ。depth = 序盤・中盤の読みの深さ、last = 残りこのマス数から終盤を読み切る。 */
+/**
+ * 強さ。depth = 序盤・中盤の読みの深さ、last = AI が打つとき残りこのマス数から終盤を読み切る。
+ * hintLast = ヒント・検討で全部の手の値を読み切る空きマス数 (省略すると last と同じ)。
+ * AI が打つときは最善手だけを正確に読めばよいので速く、ヒントは全部の手を正確に読むので遅い。
+ */
 const LEVELS = [
     { label: "入門", depth: 1, last: 1 },
     { label: "初級", depth: 2, last: 2 },
@@ -28,9 +32,15 @@ const LEVELS = [
     { label: "上級+", depth: 6, last: 12 },
     { label: "達人", depth: 6, last: 16 },
     { label: "達人+", depth: 8, last: 16 },
-    { label: "最強", depth: 8, last: 18 },
+    { label: "最強", depth: 8, last: 20, hintLast: 18 },
 ];
 const DEFAULT_LEVEL = 3;
+/**
+ * Multi-ProbCut は中盤の読みが PROBCUT_MIN_DEPTH 手以上の強さで使い、速くなった分で PROBCUT_EXTRA_DEPTH 手深く読む。
+ * それより弱い強さは読みが浅く効果がないので使わない (強さの段階を変えないため、深さもそのまま)。
+ */
+const PROBCUT_MIN_DEPTH = 6;
+const PROBCUT_EXTRA_DEPTH = 1;
 
 /** AI が一瞬で打つと自分の手の反映が見えにくいので、最低これだけ待つ。 */
 const MIN_AI_THINK_MS = 350;
@@ -95,6 +105,8 @@ const app = Vue.createApp({
             playerColor: settings.playerColor === WHITE ? WHITE : BLACK,
             levelIndex,
             levels: LEVELS,
+            // 既定は使う (同じくらいの時間で 1 手深く読めて強い)。保存した設定で「使わない」を選んでいればそれに従う。
+            probcut: settings.probcut !== false,
 
             wasmReady: false,
             fatalError: "",
@@ -120,6 +132,14 @@ const app = Vue.createApp({
     computed: {
         level() {
             return LEVELS[this.levelIndex];
+        },
+        /** この強さで Multi-ProbCut を使うか。 */
+        useProbcut() {
+            return this.levelUsesProbcut(this.level);
+        },
+        /** 中盤の読みの深さ (Multi-ProbCut を使うときは 1 手深く読む)。 */
+        searchDepth() {
+            return this.levelDepth(this.level);
         },
         blackCount() {
             return this.board.numOfBlack();
@@ -198,6 +218,9 @@ const app = Vue.createApp({
         levelIndex() {
             this.saveSettings();
         },
+        probcut() {
+            this.saveSettings();
+        },
     },
 
     async mounted() {
@@ -232,6 +255,12 @@ const app = Vue.createApp({
     },
 
     methods: {
+        levelUsesProbcut(level) {
+            return this.probcut && level.depth >= PROBCUT_MIN_DEPTH;
+        },
+        levelDepth(level) {
+            return level.depth + (this.levelUsesProbcut(level) ? PROBCUT_EXTRA_DEPTH : 0);
+        },
         coord(id) {
             return cellIdToCoord(id);
         },
@@ -240,7 +269,8 @@ const app = Vue.createApp({
         },
         saveSettings() {
             try {
-                localStorage.setItem(SETTINGS_KEY, JSON.stringify({ levelIndex: this.levelIndex, playerColor: this.playerColor }));
+                const settings = { levelIndex: this.levelIndex, playerColor: this.playerColor, probcut: this.probcut };
+                localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
             } catch {
                 // localStorage が使えない環境では保存しない
             }
@@ -377,7 +407,10 @@ const app = Vue.createApp({
                     const started = performance.now();
                     let res;
                     try {
-                        res = await engine.search(this.board, this.level.depth, this.level.last);
+                        res = await engine.search(this.board, this.searchDepth, this.level.last, {
+                            bestOnly: true,
+                            probcut: this.useProbcut,
+                        });
                         const wait = MIN_AI_THINK_MS - (performance.now() - started);
                         if (wait > 0) await sleep(wait);
                     } catch (err) {
@@ -405,7 +438,9 @@ const app = Vue.createApp({
         async evaluate(myGen) {
             this.analyzing = true;
             try {
-                const res = await engine.search(this.board, this.level.depth, this.level.last);
+                const res = await engine.search(this.board, this.searchDepth, this.level.hintLast ?? this.level.last, {
+                    probcut: this.useProbcut,
+                });
                 if (myGen === gen) {
                     this.recordEval(res);
                     this.showEvaluations(res);
@@ -665,7 +700,7 @@ const app = Vue.createApp({
         async showStats() {
             try {
                 const stats = await engine.stats();
-                this.showMessage(`強さ: ${this.level.label}（${this.level.depth}/${this.level.last}） ${stats}`, 8000);
+                this.showMessage(`強さ: ${this.level.label}（${this.searchDepth}/${this.level.last}${this.useProbcut ? "・ProbCut" : ""}） ${stats}`, 8000);
             } catch (err) {
                 this.handleEngineError(err);
             }

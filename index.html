@@ -595,8 +595,14 @@
         <label class="field">強さ
             <select v-model.number="levelIndex">
                 <option v-for="(lv, i) in levels" :key="lv.label" :value="i">
-                    {{ lv.label }}（序盤{{ lv.depth }}手・終盤{{ lv.last }}手読み）
+                    {{ lv.label }}（序盤{{ levelDepth(lv) }}手・終盤{{ lv.last }}手読み）
                 </option>
+            </select>
+        </label>
+        <label class="field">枝刈り
+            <select :value="probcut ? 'on' : 'off'" @change="probcut = $event.target.value === 'on'">
+                <option value="off">使わない</option>
+                <option value="on">Multi-ProbCut（上級+以上で中盤を1手深く読む）</option>
             </select>
         </label>
         <label class="field">あなた

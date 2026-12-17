@@ -4,6 +4,7 @@
 //   cd bitreversi && wasm-pack build --target web --release && cd ..
 //   node bench/midgame_wasm.mjs          # 深さ 4, 6, 8
 //   node bench/midgame_wasm.mjs 6 8      # 深さを指定
+//   node bench/midgame_wasm.mjs 8 --probcut   # Multi-ProbCut を使う
 //
 // 局面は bench/midgame_positions.txt。各局面・各深さの前にキャッシュを空にする。
 // 表の形はネイティブ版 (bitreversi/examples/midgame_bench.rs) と同じ。
@@ -12,13 +13,17 @@ import init, {
     clear_btree,
     expand_children_orderby_eval_wrapper,
     import_weight,
+    set_probcut,
 } from "../bitreversi/pkg/bitreversi.js";
 
 const root = new URL("../", import.meta.url);
-const depths = process.argv.length > 2 ? process.argv.slice(2).map(Number) : [4, 6, 8];
+const args = process.argv.slice(2);
+const numbers = args.filter((a) => !a.startsWith("--")).map(Number);
+const depths = numbers.length > 0 ? numbers : [4, 6, 8];
 
 await init({ module_or_path: readFileSync(new URL("bitreversi/pkg/bitreversi_bg.wasm", root)) });
 import_weight(readFileSync(new URL("weight_data.txt", root), "utf8"));
+set_probcut(args.includes("--probcut"));
 
 const popcount = (x) => {
     let n = 0;

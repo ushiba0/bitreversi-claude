@@ -6,6 +6,7 @@ pub mod endgame;
 pub mod eval;
 pub mod midgame;
 pub mod minimax;
+pub mod probcut;
 pub mod symmetry;
 pub mod table;
 
@@ -137,4 +138,24 @@ pub fn expand_children_orderby_mtdf_wrapper(board_str: String) -> String {
     print_stats();
     reset_stats();
     format!("{:?}", children)
+}
+
+/// 終盤の読み切りで、打つ手を決めるために最善手だけを正確に求める。
+/// 戻り値の形は `expand_children_orderby_mtdf_wrapper` と同じで、先頭が最善手 (値は正確な石数差)。
+/// ほかの手の値は「その手はこの値以下」という上限なので、ヒントの表示には使わない。
+#[wasm_bindgen]
+pub fn expand_children_orderby_solve_best_wrapper(board_str: String) -> String {
+    console_log("expand_children_orderby_solve_best_wrapper");
+    use crate::bitboard::{Algo, BitBoard};
+    let board = BitBoard::convert_from_str(&board_str);
+    let children = board.expand_children_orderby(Algo::SolveBest, -0xff, 0xff, 0xff, true);
+    print_stats();
+    reset_stats();
+    format!("{:?}", children)
+}
+
+/// 中盤探索で Multi-ProbCut を使うかを設定する。切り替えたときは中盤の置換表を空にする。
+#[wasm_bindgen]
+pub fn set_probcut(enabled: bool) {
+    midgame::set_probcut(enabled);
 }
