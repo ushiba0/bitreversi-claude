@@ -6,6 +6,7 @@ pub mod endgame;
 pub mod eval;
 pub mod midgame;
 pub mod minimax;
+pub mod symmetry;
 pub mod table;
 
 #[wasm_bindgen]

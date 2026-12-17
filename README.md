@@ -51,6 +51,12 @@ cd bitreversi/ && cargo run --release --example midgame_bench -- 4 6 8   # ネ�
 node bench/midgame_wasm.mjs 4 6 8                                        # Wasm (ビルド後、リポジトリのルートで)
 ```
 
+### 序盤の対称平均のベンチマーク
+決まった乱数で打ち進めた 8 局の 0〜14 手目の局面で、全合法手を読む時間を「平均なし」と「平均あり」で比べます。
+```
+cd bitreversi/ && cargo run --release --example opening_bench -- 6 8   # ネイティブ (深さ 6・8)
+```
+
 ### CI と公開
 `.github/workflows/ci.yml` が push と Pull Request ごとにテストと Wasm のビルドを行い、main への push 時には GitHub Pages に公開します。公開するには、リポジトリの Settings > Pages で Source を「GitHub Actions」にしてください。
 
@@ -72,6 +78,7 @@ v0.1.1 では 10 通りのパターン x 10 段階のフェーズで 100 通り�
 
 ### 盤面の探索
 **序盤・中盤**: シンプルな [NegaAlpha](https://ja.wikipedia.org/wiki/%E3%82%A2%E3%83%AB%E3%83%95%E3%82%A1%E3%83%BB%E3%83%99%E3%83%BC%E3%82%BF%E6%B3%95) + Move Ordering で実装しています。
+**序盤の対称平均**: 序盤 (`SYMMETRIC_OPENING_MOVES` = 6 手目まで、石が 10 個以下の局面) は、盤面を 90 度ずつ回した 4 通りと、それを対角線で裏返した 4 通りの計 8 通りの盤面で全合法手を読み、各手の値を元の盤面の手に対応させて平均します (`bitreversi/src/symmetry.rs`)。置換表に前の対局の記録が残っていても、対称な局面では対称な手の評価値が必ずそろいます。`USE_REFLECTIONS` を false にすると回転 4 通りだけになります。
 **終盤**: 置換表付きの [NegaScout](https://ja.wikipedia.org/wiki/Negascout) で読み切ります (`bitreversi/src/endgame.rs`)。Move Ordering は相手の打てる手が少ない順 (空きが多いうちは評価関数も加味)、空き 6 以下は置換表を使わない軽い探索、最後の 1 手は返る石の数から直接求めます。置換表は大きさ固定 (約 12 MB) です。
 
 ### 評価関数の教師データ
