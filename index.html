@@ -420,6 +420,73 @@
             color: var(--muted);
         }
 
+        /* ---- 評価値グラフ ---- */
+        .graph-panel {
+            padding: 0;
+            gap: 0;
+            overflow: hidden;
+        }
+
+        .graph-toggle {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            min-height: 44px;
+            padding: 8px 10px;
+            border: none;
+            background: none;
+            font-size: 14px;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .graph-toggle .title {
+            font-weight: 600;
+        }
+
+        .graph-toggle .latest {
+            flex: 1;
+            color: var(--muted);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .graph-toggle .chevron {
+            color: var(--muted);
+            transition: transform 0.15s;
+        }
+
+        .graph-toggle[aria-expanded="true"] .chevron {
+            transform: rotate(180deg);
+        }
+
+        .graph-body {
+            padding: 0 8px 10px;
+        }
+
+        .graph-body svg {
+            display: block;
+            width: 100%;
+            height: auto;
+            background: #fff;
+            border-radius: 8px;
+        }
+
+        .graph-body .axis {
+            font-size: 10px;
+            fill: var(--muted);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .graph-body p {
+            margin: 6px 2px 0;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
         footer {
             text-align: center;
             font-size: 12px;
@@ -477,6 +544,51 @@
             <button type="button" class="btn" @click="undo">1手戻す</button>
             <button type="button" class="btn" :disabled="!canHint" @click="hint">ヒント</button>
         </div>
+
+        <section class="panel graph-panel" v-if="canShowGraph">
+            <button type="button" class="graph-toggle" :aria-expanded="showGraph ? 'true' : 'false'"
+                aria-controls="eval-graph" @click="toggleGraph">
+                <span class="title">評価値グラフ</span>
+                <span class="latest" v-if="latestEval">{{ latestEval.text }}（{{ latestEval.side }}）</span>
+                <span class="latest" v-else>まだ記録がありません</span>
+                <span class="chevron" aria-hidden="true">▼</span>
+            </button>
+            <div class="graph-body" id="eval-graph" v-if="showGraph && graph">
+                <svg :viewBox="`0 0 ${graph.width} ${graph.height}`" role="img"
+                    :aria-label="`評価値の推移。${graphLabels.plus}が上`">
+                    <defs>
+                        <clipPath id="graph-plus">
+                            <rect :x="graph.plot.left" :y="graph.plot.top" :width="graph.plot.width"
+                                :height="graph.zeroY - graph.plot.top"></rect>
+                        </clipPath>
+                        <clipPath id="graph-minus">
+                            <rect :x="graph.plot.left" :y="graph.zeroY" :width="graph.plot.width"
+                                :height="graph.plot.bottom - graph.zeroY"></rect>
+                        </clipPath>
+                    </defs>
+                    <line v-for="t in graph.yTicks" :key="'y' + t.value" :x1="graph.plot.left" :x2="graph.plot.right"
+                        :y1="t.y" :y2="t.y" :stroke="t.value === 0 ? '#8a948f' : '#e6e9e7'" stroke-width="1"></line>
+                    <text v-for="t in graph.yTicks" :key="'yl' + t.value" class="axis" :x="graph.plot.left - 4"
+                        :y="t.y + 3.5" text-anchor="end">{{ t.label }}</text>
+                    <text v-for="t in graph.xTicks" :key="'x' + t.ply" class="axis" :x="t.x" :y="graph.height - 5"
+                        text-anchor="middle">{{ t.ply }}</text>
+                    <line :x1="graph.currentX" :x2="graph.currentX" :y1="graph.plot.top" :y2="graph.plot.bottom"
+                        stroke="#ff7a45" stroke-width="1" stroke-dasharray="3 3"></line>
+                    <template v-if="graph.area">
+                        <polygon :points="graph.area" fill="#2fb36b" fill-opacity="0.25" clip-path="url(#graph-plus)">
+                        </polygon>
+                        <polygon :points="graph.area" fill="#5c6662" fill-opacity="0.2" clip-path="url(#graph-minus)">
+                        </polygon>
+                    </template>
+                    <polyline v-if="graph.points.length >= 2" :points="graph.line" fill="none" stroke="#1d2321"
+                        stroke-width="1.5" stroke-linejoin="round"></polyline>
+                    <circle v-for="p in graph.points" :key="'p' + p.ply" :cx="p.x" :cy="p.y" r="2.5"
+                        :fill="p.exact ? '#ff7a45' : '#1d2321'"></circle>
+                </svg>
+                <p>上が{{ graphLabels.plus }}、下が{{ graphLabels.minus }}。横軸は手数です。
+                    AIが考えるたび（ヒント・検討も含む）に記録します。オレンジの点は終盤の読み切りで、値は最終的な石の差です。</p>
+            </div>
+        </section>
 
         <label class="field">強さ
             <select v-model.number="levelIndex">

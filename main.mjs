@@ -2,6 +2,7 @@ import { BitBoard } from "./bitboard.mjs";
 import { HistoryManager } from "./history.mjs";
 import { Engine, CancelledError } from "./engine.mjs";
 import { cellIdToCoord, movesToKifu, parseKifu, KifuError } from "./kifu.mjs";
+import { positionValue, addRecord, truncateRecords, formatValue, buildGraph } from "./evalgraph.mjs";
 import init, { initialize } from "./bitreversi/pkg/bitreversi.js";
 
 /*
@@ -109,6 +110,10 @@ const app = Vue.createApp({
             showKifuInput: false,
             kifuInput: "",
             kifuError: "",
+
+            // 評価値の推移。{ ply, value (黒視点), exact } の配列。新しい対局・棋譜読み込みで消す。
+            evalRecords: [],
+            showGraph: false,
         };
     },
 
@@ -146,6 +151,34 @@ const app = Vue.createApp({
             if (this.engineState === "error") return "評価データを読み込めませんでした。ページを再読み込みしてください。";
             if (this.engineState === "loading") return "評価データを読み込み中…（その間も先に打てます）";
             return "";
+        },
+        /** グラフをどちらから見るか。対局ではあなた、検討では黒。 */
+        graphPerspective() {
+            return this.mode === "game" ? this.playerColor : BLACK;
+        },
+        graphLabels() {
+            return this.mode === "game" ? { plus: "あなた有利", minus: "AI有利" } : { plus: "黒有利", minus: "白有利" };
+        },
+        canShowGraph() {
+            return this.wasmReady && this.mode !== "edit";
+        },
+        /** 折りたたみの見出しに出す最新の評価値。 */
+        latestEval() {
+            const last = this.evalRecords[this.evalRecords.length - 1];
+            if (!last) return null;
+            const v = Math.round(last.value * this.graphPerspective);
+            const side = v > 0 ? this.graphLabels.plus : v < 0 ? this.graphLabels.minus : "互角";
+            return { text: formatValue(v), side, ply: last.ply, exact: last.exact };
+        },
+        graph() {
+            // 閉じている間は計算しない
+            if (!this.showGraph) return null;
+            const empties = 64 - this.startBoard.numOfBlack() - this.startBoard.numOfWhite();
+            return buildGraph(this.evalRecords, {
+                perspective: this.graphPerspective,
+                maxPly: empties,
+                currentPly: this.moves.length,
+            });
         },
         canHint() {
             return (
@@ -220,6 +253,7 @@ const app = Vue.createApp({
 
         /** 盤面を画面に反映する。animate のときは prev との差分で石を置く/返すアニメーションを付ける。 */
         render({ animate = false, prev = null } = {}) {
+            this.syncEvalRecords();
             const showLegal =
                 this.wasmReady &&
                 !this.result &&
@@ -249,6 +283,24 @@ const app = Vue.createApp({
                 cell.best = false;
                 cell.last = id === this.board.last_move;
             }
+        },
+
+        /** 今の手数より先の評価値の記録を捨てる (1手戻した後など)。 */
+        syncEvalRecords() {
+            const kept = truncateRecords(this.evalRecords, this.moves.length);
+            if (kept !== this.evalRecords) this.evalRecords = kept;
+        },
+
+        /** 今の局面の探索結果を評価値の推移に記録する。 */
+        recordEval(res) {
+            if (this.mode === "edit") return;
+            const value = positionValue(res, this.board.turn);
+            if (value === null) return;
+            this.evalRecords = addRecord(this.evalRecords, { ply: this.moves.length, value, exact: !!res.exact });
+        },
+
+        toggleGraph() {
+            this.showGraph = !this.showGraph;
         },
 
         /** 評価値を各マスに表示する。最善手を強調する。 */
@@ -338,6 +390,7 @@ const app = Vue.createApp({
                     }
                     if (myGen !== gen) return;
                     this.thinking = false;
+                    this.recordEval(res);
                     this.play(res.moves[0].id);
                     continue;
                 }
@@ -353,7 +406,10 @@ const app = Vue.createApp({
             this.analyzing = true;
             try {
                 const res = await engine.search(this.board, this.level.depth, this.level.last);
-                if (myGen === gen) this.showEvaluations(res);
+                if (myGen === gen) {
+                    this.recordEval(res);
+                    this.showEvaluations(res);
+                }
             } catch (err) {
                 if (myGen === gen) this.handleEngineError(err);
             } finally {
@@ -412,6 +468,7 @@ const app = Vue.createApp({
             this.board = new BitBoard();
             this.startBoard = new BitBoard();
             this.moves = [];
+            this.evalRecords = [];
             this.editDirty = false;
             this.mode = "game";
             this.render();
@@ -499,6 +556,7 @@ const app = Vue.createApp({
                 this.startBoard = this.board.clone();
                 this.startBoard.last_move = -1;
                 this.moves = [];
+                this.evalRecords = [];
                 this.editDirty = false;
             }
         },
@@ -582,6 +640,7 @@ const app = Vue.createApp({
             this.startBoard = start;
             this.board = parsed.finalBoard;
             this.moves = parsed.moves;
+            this.evalRecords = [];
             this.result = null;
             this.showResult = false;
             this.editDirty = false;
