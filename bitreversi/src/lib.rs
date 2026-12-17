@@ -2,6 +2,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::console::log_1;
 
 pub mod bitboard;
+pub mod endgame;
 pub mod eval;
 pub mod minimax;
 pub mod table;
@@ -98,6 +99,7 @@ pub fn export_weight_data_wrapper() -> String {
 pub fn clear_btree() -> usize {
     let total_size = table::get_cache_size();
     table::cache_clear();
+    endgame::clear_table();
     total_size
 }
 

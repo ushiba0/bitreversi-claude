@@ -411,68 +411,6 @@ impl BitBoard {
         }
     }
 
-    // Uses hash table
-    // ref: https://sealsoft.jp/thell/algorithm.html#transpositiontable
-    pub fn alpha_beta_with_map(&self, mut alpha: i32, mut beta: i32, current_depth: u32) -> i32 {
-        STAT_READ_NODES.fetch_add(1, Ordering::Relaxed);
-
-        if let Some(cache) = cache_get(self)
-            && cache.is_complete_read
-        {
-            STAT_CACHE_HIT.fetch_add(1, Ordering::Relaxed);
-            if cache.high <= alpha {
-                return cache.high;
-            } else if cache.low >= beta || cache.low == cache.high {
-                return cache.low;
-            }
-            alpha = std::cmp::max(alpha, cache.low);
-            beta = std::cmp::min(beta, cache.high);
-        }
-
-        match self.get_board_state() {
-            BoardState::Next => {
-                let children = if current_depth <= 2 {
-                    self.expand_children_orderby(Algo::Eval2, -64, 64, 4, false)
-                } else {
-                    match 64 - self.count_stones() {
-                        0..6 => return self.nega_alpha(alpha, beta),
-                        6..18 => self.expand_move_ordering(Algo::Moves, 0),
-                        // 6..18 => self.expand_children_orderby(Algo::Moves, 0, 0, 0, false),
-                        18.. => self.expand_move_ordering(Algo::Eval, 2),
-                        // 18.. => self.expand_children_orderby(Algo::Eval2, -64, 64, 1, false),
-                    }
-                };
-
-                let mut eval_max: i32 = -0xffff;
-                let mut a = alpha;
-
-                for child in children {
-                    let eval = -child.alpha_beta_with_map(-beta, -a, current_depth + 1);
-                    if eval >= beta {
-                        cache_insert(self, SearchInfo::new(eval, 0xffff, 0, true));
-                        return eval;
-                    }
-                    if eval > eval_max {
-                        a = std::cmp::max(a, eval);
-                        eval_max = eval;
-                    }
-                }
-                if eval_max > alpha {
-                    cache_insert(self, SearchInfo::new(eval_max, eval_max, 0, true));
-                } else {
-                    cache_insert(self, SearchInfo::new(-0xffff, eval_max, 0, true));
-                }
-                eval_max
-            }
-            BoardState::Pass(child) => -child.alpha_beta_with_map(-beta, -alpha, current_depth + 1),
-            BoardState::End => {
-                let v = self.diff();
-                cache_insert(self, SearchInfo::new(v, v, 0, true));
-                v
-            }
-        }
-    }
-
     // ref: https://ja.wikipedia.org/wiki/MTD-f
     pub fn mtdf_with_window(&self, mut lower_bound: i32, mut upper_bound: i32) -> i32 {
         let mut g = 0i32;

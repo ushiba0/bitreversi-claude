@@ -151,6 +151,34 @@ fn calc_legal_move(black: u64, white: u64, turn: i32) -> u64 {
     legal_moves
 }
 
+/// 手番側 (player) が hand に打ったときに返る相手 (opponent) の石を求める。返る石がなければ 0。
+#[inline(always)]
+pub fn calc_flip(player: u64, opponent: u64, hand: u64) -> u64 {
+    let mask_horizontal = 0x7e7e7e7e7e7e7e7e & opponent;
+    let mask_vertical = 0x00ffffffffffff00 & opponent;
+    let mask_edge = 0x007e7e7e7e7e7e00 & opponent;
+
+    let mut between: u64 = 0;
+
+    put_stone_helper_right_shift(mask_horizontal, hand, player, &mut between, 1);
+    put_stone_helper_right_shift(mask_vertical, hand, player, &mut between, 8);
+    put_stone_helper_right_shift(mask_edge, hand, player, &mut between, 7);
+    put_stone_helper_right_shift(mask_edge, hand, player, &mut between, 9);
+
+    put_stone_helper_left_shift(mask_horizontal, hand, player, &mut between, 1);
+    put_stone_helper_left_shift(mask_vertical, hand, player, &mut between, 8);
+    put_stone_helper_left_shift(mask_edge, hand, player, &mut between, 7);
+    put_stone_helper_left_shift(mask_edge, hand, player, &mut between, 9);
+
+    between
+}
+
+/// 手番側 (player) の合法手を求める。
+#[inline(always)]
+pub fn calc_legal_move_for(player: u64, opponent: u64) -> u64 {
+    calc_legal_move(player, opponent, 1)
+}
+
 fn shuffle_children(children: &mut [BitBoard]) {
     let len = children.len();
     for i in 0..len {
@@ -226,32 +254,16 @@ impl BitBoard {
     pub fn put_stone(&self, hand: u64) -> BitBoard {
         debug_assert_eq!(hand.count_ones(), 1);
 
-        let (mut black, mut white) = if self.turn == 1 {
+        let (black, white) = if self.turn == 1 {
             (self.black, self.white)
         } else {
             (self.white, self.black)
         };
 
-        let mask_horizontal = 0x7e7e7e7e7e7e7e7e & white;
-        let mask_vertical = 0x00ffffffffffff00 & white;
-        let mask_edge = 0x007e7e7e7e7e7e00 & white;
-
-        let mut between: u64 = 0;
-
-        put_stone_helper_right_shift(mask_horizontal, hand, black, &mut between, 1);
-        put_stone_helper_right_shift(mask_vertical, hand, black, &mut between, 8);
-        put_stone_helper_right_shift(mask_edge, hand, black, &mut between, 7);
-        put_stone_helper_right_shift(mask_edge, hand, black, &mut between, 9);
-
-        put_stone_helper_left_shift(mask_horizontal, hand, black, &mut between, 1);
-        put_stone_helper_left_shift(mask_vertical, hand, black, &mut between, 8);
-        put_stone_helper_left_shift(mask_edge, hand, black, &mut between, 7);
-        put_stone_helper_left_shift(mask_edge, hand, black, &mut between, 9);
-
+        let between = calc_flip(black, white, hand);
         debug_assert_ne!(between, 0);
-        black ^= between;
-        white ^= between;
-        black ^= hand;
+        let black = black ^ between ^ hand;
+        let white = white ^ between;
 
         let mut new_board = if self.turn == 1 {
             BitBoard::new(black, white, -1)
@@ -329,8 +341,9 @@ impl BitBoard {
                 }
             }
             Algo::MTDf => {
+                // 終盤の完全読み。各手の正確な石数差を求める (alpha, beta は使わない)。
                 for child in &mut children {
-                    child.eval = -child.alpha_beta_with_map(-beta, -alpha, 0);
+                    child.eval = -crate::endgame::solve(child);
                 }
             }
             Algo::Eval => {
@@ -497,44 +510,5 @@ mod tests {
     fn board_state_end_when_full() {
         let board = BitBoard::new_with_validation(u64::MAX, 0, 1);
         assert!(matches!(board.get_board_state(), BoardState::End));
-    }
-
-    /// Plays deterministic moves until `empties` squares remain.
-    fn play_until(empties: u32, pick_high: bool) -> BitBoard {
-        let mut board = initial_board();
-        while 64 - board.count_stones() > empties {
-            match board.get_board_state() {
-                BoardState::End => break,
-                BoardState::Pass(next) => board = next,
-                BoardState::Next => {
-                    let legal = board.get_legal_move();
-                    let hand = if pick_high {
-                        1u64 << (63 - legal.leading_zeros())
-                    } else {
-                        legal & legal.wrapping_neg()
-                    };
-                    board = board.put_stone(hand);
-                }
-            }
-        }
-        board
-    }
-
-    /// The transposition-table endgame solver must agree with the plain full-depth search.
-    #[test]
-    fn endgame_solvers_agree() {
-        // Move ordering reads the evaluation weights, so they must exist (zeros are fine).
-        crate::eval::ensure_weight_initialized().unwrap();
-        for &pick_high in &[false, true] {
-            for empties in [6, 8, 10] {
-                let board = play_until(empties, pick_high);
-                let expected = board.nega_alpha(-64, 64);
-                assert_eq!(
-                    board.alpha_beta_with_map(-64, 64, 0),
-                    expected,
-                    "empties={empties} pick_high={pick_high}"
-                );
-            }
-        }
     }
 }
