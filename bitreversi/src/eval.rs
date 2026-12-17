@@ -13,26 +13,33 @@ static BLOCK_TEST: AtomicBool = AtomicBool::new(true);
 
 pub static WEIGHTS: Lazy<Mutex<Vec<Weights>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
-pub static INDEX_BLACK: Lazy<[usize; 1024]> = Lazy::new(|| {
-    let mut arr = [0; 1024];
-
-    for i in 0..1024 {
-        arr[i] = INDEX_WHITE[i] * 2;
+/// 10 bit の 2 進数を、同じ並びの 3 進数に読み替えた値 (白石の位置 -> パターン番号)。
+/// 評価関数で毎回参照するので、Lazy ではなくコンパイル時に計算した定数にしている。
+const fn binary_as_ternary(i: usize) -> usize {
+    let mut result = 0;
+    let mut place = 1;
+    let mut rest = i;
+    while rest != 0 {
+        result += (rest & 1) * place;
+        place *= 3;
+        rest >>= 1;
     }
+    result
+}
 
-    arr
-});
-
-pub static INDEX_WHITE: Lazy<[usize; 1024]> = Lazy::new(|| {
+const fn index_table(factor: usize) -> [usize; 1024] {
     let mut arr = [0; 1024];
-
-    for (i, elem) in arr.iter_mut().enumerate() {
-        let binary = format!("{i:b}");
-        let decimal = usize::from_str_radix(&binary, 3).expect("(BUG) Invalid ternary string");
-        *elem = decimal;
+    let mut i = 0;
+    while i < 1024 {
+        arr[i] = binary_as_ternary(i) * factor;
+        i += 1;
     }
     arr
-});
+}
+
+pub static INDEX_BLACK: [usize; 1024] = index_table(2);
+
+pub static INDEX_WHITE: [usize; 1024] = index_table(1);
 
 #[test]
 pub fn test_to_ternary() -> Result<(), Box<dyn std::error::Error>> {

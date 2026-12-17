@@ -4,6 +4,7 @@ use web_sys::console::log_1;
 pub mod bitboard;
 pub mod endgame;
 pub mod eval;
+pub mod midgame;
 pub mod minimax;
 pub mod table;
 
@@ -26,7 +27,7 @@ pub fn print_stats() -> String {
     let stats = format!(
         "\"Read\": \"{} nodes\", \"BTree size\": {}, \"BTree used\": \"{} times.\"",
         minimax::STAT_READ_NODES.load(std::sync::atomic::Ordering::Relaxed),
-        table::get_cache_size(),
+        table::get_cache_size() + midgame::table_len(),
         minimax::STAT_CACHE_HIT.load(std::sync::atomic::Ordering::Relaxed)
     );
 
@@ -97,8 +98,9 @@ pub fn export_weight_data_wrapper() -> String {
 /// キャッシュをクリアし、それまでのキャッシュサイズを返す。
 #[wasm_bindgen]
 pub fn clear_btree() -> usize {
-    let total_size = table::get_cache_size();
+    let total_size = table::get_cache_size() + midgame::table_len();
     table::cache_clear();
+    midgame::clear_table();
     endgame::clear_table();
     total_size
 }

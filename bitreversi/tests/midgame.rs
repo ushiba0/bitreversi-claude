@@ -1,0 +1,135 @@
+//! 中盤探索 (`Algo::Ids`) のテスト。評価関数の重みを読み込むので、重みを書き換える単体テストとは
+//! 別のプロセスになる結合テストにしている。
+
+use std::sync::{Mutex, Once};
+
+use bitreversi::bitboard::{Algo, BitBoard, BoardState};
+
+const INITIAL_BLACK: u64 = 0x0000_0008_1000_0000;
+const INITIAL_WHITE: u64 = 0x0000_0010_0800_0000;
+
+/// 置換表は共有なので、テストを 1 つずつ動かす。
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn load_weight() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let weight = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../weight_data.txt")).unwrap();
+        bitreversi::eval::import_weight(&weight).unwrap();
+    });
+}
+
+fn clear_tables() {
+    bitreversi::table::cache_clear();
+    bitreversi::midgame::clear_table();
+    bitreversi::endgame::clear_table();
+}
+
+/// 定義どおりの素朴な depth 手読み (置換表も枝刈りもなし)。
+/// 空き 6 以下は読み切り、残り深さ 0 は評価関数、パスは深さを減らさない、終局は石数差。
+fn plain_search(board: &BitBoard, depth: u32) -> i32 {
+    if 64 - board.count_stones() <= 6 {
+        return board.nega_alpha(-64, 64);
+    }
+    if depth == 0 {
+        return board.get_eval();
+    }
+    match board.get_board_state() {
+        BoardState::End => board.diff(),
+        BoardState::Pass(next) => -plain_search(&next, depth),
+        BoardState::Next => board.expand().iter().map(|child| -plain_search(child, depth - 1)).max().unwrap(),
+    }
+}
+
+/// 初期局面から乱数で打ち進め、空きが `empties` になった局面を返す (途中で終局したら None)。
+fn random_position(seed: &mut u64, empties: u32) -> Option<BitBoard> {
+    let mut board = BitBoard::new_with_validation(INITIAL_BLACK, INITIAL_WHITE, 1);
+    while 64 - board.count_stones() > empties {
+        board = match board.get_board_state() {
+            BoardState::End => return None,
+            BoardState::Pass(next) => next,
+            BoardState::Next => {
+                *seed ^= *seed << 13;
+                *seed ^= *seed >> 7;
+                *seed ^= *seed << 17;
+                let mut moves = board.get_legal_move();
+                for _ in 0..(*seed % moves.count_ones() as u64) {
+                    moves &= moves - 1;
+                }
+                board.put_stone(moves & moves.wrapping_neg())
+            }
+        };
+    }
+    Some(board)
+}
+
+/// 中盤探索の値が、素朴な depth 手読みと一致する。黒番・白番・パス・途中終局・読み切りへの切り替えを含む乱数局面で確かめる。
+#[test]
+fn search_matches_plain_search() {
+    let _guard = LOCK.lock().unwrap();
+    load_weight();
+    let mut seed = 0x2545_f491_4f6c_dd1d;
+    let mut checked = 0;
+    for empties in (7..=56).step_by(3) {
+        for depth in 1..=4 {
+            for _ in 0..4 {
+                let Some(board) = random_position(&mut seed, empties) else {
+                    continue;
+                };
+                clear_tables();
+                let got = board.iterative_deepening_search(-0xff, 0xff, depth);
+                assert_eq!(got, plain_search(&board, depth), "{} depth {depth}", board.convert_to_string());
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 200);
+}
+
+fn cell(bit: u64) -> String {
+    let i = 63 - bit.trailing_zeros();
+    format!("{}{}", (b'a' + (i % 8) as u8) as char, i / 8 + 1)
+}
+
+/// `bench/midgame_positions.txt` のいくつかの局面で、全合法手の評価値が高速化前の実装の結果と同じ。
+#[test]
+fn matches_results_before_speedup() {
+    let _guard = LOCK.lock().unwrap();
+    load_weight();
+    // 高速化前の実装で求めた値。並びは評価値の高い順、同点はマス名の順。
+    let expected = [
+        (
+            "23c1f020600,c0900,-1",
+            4,
+            "h8:47 f3:43 g4:42 d3:37 e3:35 h4:35 f8:35 c3:34 g8:30 b3:28 h6:-11",
+        ),
+        (
+            "20307cec000000,4c0010f01000,1",
+            4,
+            "e6:-3 e7:-5 a4:-6 a3:-8 d2:-9 e2:-9 a2:-12 a7:-12 d8:-13 c7:-14 f2:-15 g3:-17 e8:-17 b2:-22 g2:-24 b7:-28",
+        ),
+        (
+            "7c1c3474203c7c,3800420b0a5e0100,-1",
+            4,
+            "f1:6 c3:5 a5:5 b4:3 a3:1 g2:0 g8:-7 b7:-12 g1:-13 b1:-17",
+        ),
+        (
+            "8187c7c4cc00000,10200000b0380400,-1",
+            6,
+            "a3:6 a7:6 f1:2 f2:1 a4:-1 g5:-2 c7:-2 g6:-3 g3:-4 g2:-13 g4:-14 a2:-16",
+        ),
+        (
+            "f76033f9000,8088fc402f7f,-1",
+            6,
+            "d3:40 h4:40 c3:39 b3:35 e2:33 f2:31 b7:28 g2:24 h2:19",
+        ),
+    ];
+    for (board_str, depth, want) in expected {
+        clear_tables();
+        let board = BitBoard::convert_from_str(board_str);
+        let mut children = board.expand_children_orderby(Algo::Ids, -0xff, 0xff, depth, false);
+        children.sort_by_key(|c| (-c.eval, 63 - c.last_move.trailing_zeros()));
+        let got: Vec<String> = children.iter().map(|c| format!("{}:{}", cell(c.last_move), c.eval)).collect();
+        assert_eq!(got.join(" "), want, "{board_str} depth {depth}");
+    }
+}
