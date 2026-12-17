@@ -15,7 +15,7 @@ use crate::bitboard::{BitBoard, calc_flip, calc_legal_move_for};
 use crate::minimax::STAT_READ_NODES;
 
 /// この空きマス数以下は置換表を使わない軽い探索にする。
-const SHALLOW_EMPTIES: u32 = 6;
+pub(crate) const SHALLOW_EMPTIES: u32 = 6;
 /// 置換表のエントリ数 (2 の累乗)。1 エントリ 24 バイトなので約 12 MB。
 const TABLE_BITS: u32 = 19;
 /// この空きマス数以上では、Move Ordering に評価関数も加える。
@@ -63,6 +63,16 @@ pub fn solve(board: &BitBoard) -> i32 {
     };
     let score = solver.search(player, opponent, -INF, INF);
     STAT_READ_NODES.fetch_add(solver.nodes, Ordering::Relaxed);
+    score
+}
+
+/// 空きが `SHALLOW_EMPTIES` 以下の局面を、窓 (alpha, beta) で読み切る (fail-soft)。中盤探索の末端で使う。
+/// 置換表は使わない。探索したノード数を nodes に足す。
+pub(crate) fn solve_shallow(player: u64, opponent: u64, alpha: i32, beta: i32, nodes: &mut u64) -> i32 {
+    debug_assert!((!(player | opponent)).count_ones() <= SHALLOW_EMPTIES);
+    let mut solver = Solver { table: &mut [], nodes: 0 };
+    let score = solver.search_shallow(player, opponent, alpha, beta);
+    *nodes += solver.nodes;
     score
 }
 

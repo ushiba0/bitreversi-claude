@@ -33,7 +33,7 @@ npx http-server .
 
 ### テスト
 ```
-cd bitreversi/ && cargo test --release   # 着手生成 (perft)・終盤読み・評価関数
+cd bitreversi/ && cargo test --release   # 着手生成 (perft)・中盤探索・終盤読み・評価関数
 node --test tests/*.test.mjs             # 棋譜変換・評価値グラフ (Wasm のビルド後)
 ```
 
@@ -42,6 +42,13 @@ node --test tests/*.test.mjs             # 棋譜変換・評価値グラフ (Wa
 ```
 cd bitreversi/ && cargo run --release --example endgame_bench -- 20   # ネイティブ (空き 20 以下)
 node bench/endgame_wasm.mjs 20                                        # Wasm (ビルド後、リポジトリのルートで)
+```
+
+### 中盤探索のベンチマーク
+`bench/midgame_positions.txt` の局面 (自己対局 4 局から空き 52〜23 の 28 局面) で、全合法手を指定の深さで読む時間と探索ノード数を測ります。
+```
+cd bitreversi/ && cargo run --release --example midgame_bench -- 4 6 8   # ネイティブ (深さ 4・6・8)
+node bench/midgame_wasm.mjs 4 6 8                                        # Wasm (ビルド後、リポジトリのルートで)
 ```
 
 ### CI と公開
